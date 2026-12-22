@@ -6,8 +6,9 @@ name: Packages
 on:
   workflow_call:
   workflow_dispatch:
+  # Like ci.yml: other branches are built by their pull request, and a push there would only build everything twice.
   push:
-    branches: ["**"]
+    branches: [main, develop]
     paths:
       - install.sh
       - .github/scripts/package-*.sh
@@ -66,8 +67,11 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop' }}
           key: packages-linux
+      # cargo-generate-rpm is not in the list of the action, which then fetches it through cargo-binstall.
       - name: Packaging tools
-        run: cargo install cargo-deb --version 3.8.0 --locked && cargo install cargo-generate-rpm --version 0.21.1 --locked
+        uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
+        with:
+          tool: cargo-deb@3.8.0,cargo-generate-rpm@0.21.1
       - run: cargo build --release --locked -p tapiti-desktop
         env:
           CARGO_PROFILE_RELEASE_STRIP: "true"
