@@ -1,9 +1,9 @@
 name: CI
 
 on:
-  # main and develop run on push so their caches exist for every PR to restore; PRs run on the PR (a branch can
-  # only read caches of its own ref, of the base branch and of the default branch), so a push to a feature branch
-  # would only run everything twice.
+  # PRs run on the PR, so a push to a feature branch would only run everything twice. Only main writes the build caches: every
+  # branch can read those of the default branch, and GitHub keeps 10 GB per repository, which copies for develop and for each PR
+  # overflow, so that the caches in use are deleted and everything compiles from nothing.
   push:
     branches: [main, develop]
   pull_request:
@@ -41,6 +41,9 @@ jobs:
     name: Rust
     timeout-minutes: 30
     runs-on: ubuntu-latest
+    env:
+      # The tests link several binaries, and thin LTO is most of that time. Set for the job, so that it is part of the cache key.
+      CARGO_PROFILE_RELEASE_LTO: "off"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
@@ -53,7 +56,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-dev libxcb1-dev libxcursor-dev libxi-dev libxrandr-dev libfontconfig1-dev libgl1-mesa-dev libvulkan-dev
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop' }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           shared-key: workspace
       - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
         with:
@@ -67,6 +70,9 @@ jobs:
     name: Desktop on Windows
     timeout-minutes: 30
     runs-on: windows-latest
+    env:
+      # The tests link several binaries, and thin LTO is most of that time. Set for the job, so that it is part of the cache key.
+      CARGO_PROFILE_RELEASE_LTO: "off"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
@@ -75,7 +81,7 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop' }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           key: windows
       - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
         with:
@@ -110,6 +116,9 @@ jobs:
     needs: topcoat
     timeout-minutes: 30
     runs-on: ubuntu-latest
+    env:
+      # As in the Rust job, whose cache this one reads: the variable is part of the key.
+      CARGO_PROFILE_RELEASE_LTO: "off"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
@@ -117,7 +126,8 @@ jobs:
           toolchain: 1.100.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop' }}
+          # The Rust job writes this cache; a smaller copy saved from here first would keep it from doing so.
+          save-if: false
           shared-key: workspace
       - name: Topcoat CLI (cached by version)
         id: topcoat
@@ -148,7 +158,7 @@ jobs:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop' }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           shared-key: wasm
       - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
         with:
@@ -157,6 +167,12 @@ jobs:
         with:
           node-version: 22
       - run: scripts/build-wasm.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: wasm-pkg
+          path: apps/site/pkg
+          if-no-files-found: error
+          retention-days: 1
       - run: cargo clippy --locked -p tapiti-lab-web --target wasm32-unknown-unknown -- -D warnings
       - run: node --check apps/site/assets/lab/lab-boot.js && node --check apps/site/assets/lab/worker.js
       - run: node --check apps/site/assets/walk/build.js && node --check apps/site/assets/walk/scene.js && node --check scripts/vendor-three.mjs
@@ -166,7 +182,7 @@ jobs:
   # The real site in headless Firefox: the landing page's 3D walk, the lab, the 404, and accessibility (axe-core). Screenshots are kept.
   browser:
     name: Browser
-    needs: topcoat
+    needs: [topcoat, wasm]
     timeout-minutes: 30
     runs-on: ubuntu-latest
     steps:
@@ -174,19 +190,15 @@ jobs:
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
           toolchain: 1.100.1
-          targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop' }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           shared-key: browser
       # The runner has no GPU and no display, and Firefox cannot make a WebGL2 context without one: Xvfb is the display and Mesa draws in software.
       - name: Xvfb and Mesa
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends xvfb libgl1-mesa-dri libglx-mesa0 libegl1
-      - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
-        with:
-          tool: wasm-bindgen@0.2.130
       - name: Topcoat CLI (cached by version)
         id: topcoat
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
@@ -200,7 +212,10 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version: 22
-      - run: scripts/build-wasm.sh
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: wasm-pkg
+          path: apps/site/pkg
       - run: cargo build --locked --release -p tapiti-site && topcoat asset bundle --release --package tapiti-site
       - name: Start the site
         run: |
@@ -240,4 +255,4 @@ jobs:
           push: false
           tags: tapiti:ci
           cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-to: ${{ github.ref == 'refs/heads/main' && 'type=gha,mode=max' || '' }}
