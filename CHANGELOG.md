@@ -4,10 +4,25 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-22
+
+### Added
+
+- One workbench for the desktop app and `/lab`, built with GPUI and compiled natively and to WebAssembly: creative presets, simple and advanced parameters with sliders, undo and redo, favorites, a seed explorer, and links that open the same floor in the lab.
+- A 3D view with procedural stone, moss, sandstone and obsidian materials, torches, a first-person walk with a minimap and a guided tour.
+- Pinned rooms and forbidden zones on the plan, floors stacked in a campaign, and optional zones, tags, locks and keys, all checked by the validator.
+- More exports: `.glb` with textures and torch lights, `.obj`, PNG, Universal VTT (`.dd2vtt`), Tiled, LDtk, collision grids and JSON, and a `.zip` for a campaign.
+- `tapiti-cli` in the repository: generate, batch, export, validate, hash, and `profile`, which times every step the app runs for a map.
+- Delaunay proximity between rooms.
+
 ### Performance
 
-- Large floors appear in about a second: a 64×64 floor used to wait for minutes on the metrics after it was drawn. λ₂ is now computed alone on the sparse room graph, and the proximity pairs skip almost every full scan. Seeds draw the same floors.
+- Large floors appear in about a second: a 64×64 floor used to wait for minutes on the metrics after it was drawn. λ₂ is now computed alone on the sparse room graph, and the tree, the cycles and the proximity pairs skip almost every full scan.
 - The status line and the analysis panel show the time of the metrics and of the 3D mesh, not only of the generation, and the desktop app can cancel between them.
+
+### Security
+
+- `serde_json` 1.0.157, for RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659.
 
 ### Fixed
 
@@ -15,6 +30,7 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ### Changed
 
+- The growth layout draws a different floor for the same seed than 0.1.1.
 - The app icon is the rabbit head in cream on a rounded pink tile with transparent corners, instead of a black square that looked like a hole in a launcher (Linux icon, favicon, `.exe`, `Tapiti.app`).
 
 ## [0.1.1] - 2026-11-13

@@ -8,13 +8,13 @@ Tapiti v0.2 is complete. This page tracks what is shipped and what remains open 
 - **Code signing** for Windows (Authenticode) and macOS (Developer ID + notarization).
 - **Global scoring of topology profiles** as described in the [model](model).
 
-## Done (v0.3)
+## Done (v0.2): 3D, exports and workbench
 
 - **GPU-procedural 3D PBR & playable Walk mode:** screen-space GPU procedural materials (`StoneDungeon`, `MossyCatacomb`, `SandstoneVault`, `ObsidianKeep`) with Cook-Torrance GGX lighting, 4× MSAA, SDF wall-base AO, wall torch sconces & animated flames, SDF wall-sliding Walk collision, backface-culled ceiling, interactive 3D minimap, guided Auto-Walk tour, and full 3D state in `/lab` permalinks.
 - **Engine & tabletop production exports:** meter-scaled `.glb` exports (`3 m` walls) with embedded PBR PNG maps and `KHR_lights_punctual` torch lights, Universal VTT (`.dd2vtt`) with dynamic lighting walls/portals/lights, multi-floor campaign `.zip` bundles, and full CLI parity (`--biome`, `--tex-resolution`, `--no-textures`, `--mesh-scale`, `--format dd2vtt`).
 - **Creative workbench ergonomics & web UX:** live parameter sliders alongside numeric inputs, collapsible side panel (`Alt+B`), interactive 2D pin shape/role selection, pin dragging, and right-click single constraint removal, plus streaming `/lab` WebAssembly progress bar and optional `wasm-opt -Oz`.
 
-## Done (v0.2)
+## Done (v0.2): foundations
 
 - **Growth layout maturity:** higher main-room and leaf-chamber fill rates, plus redundant inter-island bridges (`minExitRoutes > 1` with `islands > 1`).
 - **Gameplay layers & constraints:** optional deterministic progression (zones, semantic room tags, lock-and-key pairs with solvability check V7), multi-floor campaigns (`campaign`), and human-in-the-loop constraints (pinned rooms and forbidden zones, V8).
