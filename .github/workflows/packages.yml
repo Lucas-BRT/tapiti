@@ -10,9 +10,10 @@ on:
     branches: ["**"]
     paths:
       - install.sh
-      - scripts/package-*.sh
-      - scripts/test-linux-packages.sh
+      - .github/scripts/package-*.sh
+      - .github/scripts/test-linux-packages.sh
       - apps/desktop/**
+      - crates/tapiti-ui/**
       - Cargo.toml
       - Cargo.lock
       - rust-toolchain.toml
@@ -20,9 +21,10 @@ on:
   pull_request:
     paths:
       - install.sh
-      - scripts/package-*.sh
-      - scripts/test-linux-packages.sh
+      - .github/scripts/package-*.sh
+      - .github/scripts/test-linux-packages.sh
       - apps/desktop/**
+      - crates/tapiti-ui/**
       - Cargo.toml
       - Cargo.lock
       - rust-toolchain.toml
@@ -55,11 +57,11 @@ jobs:
           [ "v$version" = "$GITHUB_REF_NAME" ] || { echo "tag $GITHUB_REF_NAME does not match version $version in Cargo.toml"; exit 1; }
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
-          toolchain: 1.99.1
+          toolchain: 1.100.1
       - name: System libraries
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxi-dev libxrandr-dev libgl1-mesa-dev
+          sudo apt-get install -y --no-install-recommends libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-dev libxcb1-dev libxcursor-dev libxi-dev libxrandr-dev libfontconfig1-dev libgl1-mesa-dev libvulkan-dev
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop' }}
@@ -72,14 +74,14 @@ jobs:
       - name: Package
         run: |
           mkdir dist
-          scripts/package-linux.sh dist
+          .github/scripts/package-linux.sh dist
           cargo deb -p tapiti-desktop --no-build --output dist/
           cargo generate-rpm -p apps/desktop --output dist/
           ls -l dist
       - name: Check the packages and install.sh against them
         run: |
           sudo apt-get install -y --no-install-recommends desktop-file-utils rpm
-          scripts/test-linux-packages.sh dist
+          .github/scripts/test-linux-packages.sh dist
           ! ldd target/release/tapiti-desktop | grep 'not found'
       - name: Install and remove the .deb
         run: |
@@ -101,7 +103,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
-          toolchain: 1.99.1
+          toolchain: 1.100.1
           targets: x86_64-pc-windows-msvc
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
@@ -145,7 +147,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
-          toolchain: 1.99.1
+          toolchain: 1.100.1
           targets: aarch64-apple-darwin
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
@@ -157,7 +159,7 @@ jobs:
       - name: Package
         run: |
           mkdir dist
-          scripts/package-macos.sh dist
+          .github/scripts/package-macos.sh dist
       - name: The app is a valid bundle
         run: |
           mkdir check

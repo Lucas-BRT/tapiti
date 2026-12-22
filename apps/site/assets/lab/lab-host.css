@@ -1,0 +1,97 @@
+/* Full-bleed host styling for the GPUI WebAssembly /lab workbench. */
+
+html,
+body.lab-fullbleed {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100dvh;
+  overflow: hidden;
+  background: #13151a;
+  color: #e4e8f0;
+}
+
+body.lab-fullbleed > main.lab-main {
+  margin: 0;
+  padding: 0;
+  max-width: none;
+  width: 100%;
+  height: 100%;
+}
+
+/* GPUI's canvas mounted directly into body */
+body.lab-fullbleed > canvas:not(#tapiti-3d-canvas) {
+  position: fixed;
+  inset: 0;
+  width: 100% !important;
+  height: 100% !important;
+  z-index: 2;
+}
+
+.lab-root {
+  position: relative;
+  width: 100%;
+  height: 100%;
+}
+
+.lab-3d-canvas {
+  position: fixed;
+  display: none;
+  pointer-events: none;
+  z-index: 1;
+}
+
+.lab-loading,
+.lab-noscript {
+  position: fixed;
+  inset: 0;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  background: #13151a;
+  color: #e4e8f0;
+  font-family: system-ui, -apple-system, sans-serif;
+  text-align: center;
+  padding: 24px;
+}
+
+.lab-loading[hidden] {
+  display: none;
+}
+
+.lab-progress {
+  width: min(320px, 80vw);
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(228, 232, 240, 0.14);
+  overflow: hidden;
+}
+
+.lab-progress-bar {
+  width: 6%;
+  height: 100%;
+  border-radius: 999px;
+  background: #8ab4ff;
+  transition: width 120ms ease-out;
+}
+
+.lab-loading-back,
+.lab-noscript a {
+  color: #8ab4ff;
+  text-decoration: underline;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}

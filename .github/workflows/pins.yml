@@ -24,7 +24,7 @@ jobs:
         with:
           node-version: 22
       - name: Report
-        run: scripts/check-pins.sh > pins.md
+        run: .github/scripts/check-pins.sh > pins.md
       - name: Issue
         env:
           GH_TOKEN: ${{ github.token }}

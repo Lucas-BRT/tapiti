@@ -172,7 +172,7 @@ The minus sign appears because $u_b$ points out of the second room; the route's 
 
 A junction connects three arms (T) or four arms (X). The arms share a meeting point, which is also a vertex of the navigable graph. This representation matters for counting paths and cycles: a T junction is a bifurcation, not a triangle of passages.
 
-The reference specification also describes a **conductance** $\omega_h$ between the arms of a junction. It can model whether two arms behave as a single space or as partly coupled regions. The `junction` field appears in the parameters, but is marked in the code as unused by the generator; this interpretation is therefore an extension of the space model, not an effect the current crate produces.
+The reference specification also describes a **conductance** $\omega_h$ between the arms of a junction. In the crate, `junction: None` represents infinite conductance ($\omega_h = \infty$, merging the arms with zero attenuation), `Some(0.0)` disables T/X junctions, and finite $\omega_h > 0$ scales T/X junction weights by $\omega_h / (1 + \omega_h)$ while computing the room graph's algebraic connectivity $\lambda_2$ via Kron/Schur reduction of the junction nodes.
 
 ### 5.4 Cost and weight of a route
 
@@ -422,7 +422,7 @@ The parameters can be grouped by function. The names in parentheses are those us
 | Entrance and exit | whether each exists, door limit and minimum distance in hops (`entrance`, `exitRoom`, `exitDoors`, `exitMinHops`) | which rooms anchor the floor and how far apart they are |
 | Leaf chambers | number and allowed classes (`leaves`, `leafClasses`) | dead-end rooms |
 | Mixing | compatibility matrix between classes (`mix`) | allows or discourages connections between shapes |
-| Junctions | optional conductance (`junction`) | reference parameter, not yet used by the generator |
+| Junctions | optional conductance (`junction`) | scales T/X junction weights and attenuates junction coupling in $\lambda_2$ |
 
 The profile $\Pi$ complements $\Lambda$: the parameters control how the generator operates; the profile describes the structure you want to obtain. The apps start from a size (small, medium, large or huge) that only sets the grid, the large blocks, the leaf chambers and the minimum distance to the exit; every other parameter keeps its default.
 
@@ -438,7 +438,7 @@ This table avoids confusing the reference specification with this repository's i
 | Cycles | Later choice of cycle actions up to the target derived from `delta` and the `betaMax` reference. |
 | Layouts | One room per grid block, or rooms grown one from another off a door (`layout`). |
 | Entrance and exit | Optional, in both layouts: one entrance room and, with it, one exit room chosen among distant rooms, usually leaves. |
-| Proximity | The Rust enum includes RNG, Gabriel and radius-based Near. Delaunay appears in the reference specification, but not in the current enum. |
+| Proximity | The Rust enum includes RNG, Gabriel, Delaunay (deterministic Bowyer-Watson) and radius-based Near. |
 | Topology profiles | Requirements for branches, depth, independent routes, hub and minimum cycle implemented; global profile scoring not yet implemented. |
 | Spatial flexibility | Irregular grid limited by minimum dimensions, shape rotation and W routes of up to six bends. |
 | Connected multiple floors | Each current generation produces a single 2D map; the relationship between floors is not modeled here. |

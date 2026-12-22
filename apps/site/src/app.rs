@@ -1,10 +1,10 @@
-pub mod _page;
-pub mod docs;
-pub mod lab;
-pub mod leaf;
+pub(crate) mod _page;
+pub(crate) mod docs;
+pub(crate) mod lab;
+pub(crate) mod leaf;
 mod legacy;
 mod missing;
-pub mod search;
+pub(crate) mod search;
 mod walk;
 
 use std::path::PathBuf;
@@ -30,7 +30,11 @@ use topcoat::{
 // Loads `src/l10n/en.ftl` and creates `t!`. The site is English only.
 messages!("./l10n/{locale}.ftl");
 
-pub fn router() -> Router {
+#[expect(
+    clippy::expect_used,
+    reason = "startup fails fast on invalid base URL or missing asset bundle"
+)]
+pub(crate) fn router() -> Router {
     // Measured now, at startup, so the first visitor does not wait for it.
     crate::floor::speed();
     module_router!()
@@ -119,7 +123,7 @@ async fn healthz(cx: &Cx) -> Result<&'static str> {
 }
 
 /// Container health probe, run as `tapiti-site --healthcheck` (the image has no curl): asks this machine for `/healthz`.
-pub fn healthcheck() -> bool {
+pub(crate) fn healthcheck() -> bool {
     use std::io::{Read, Write};
     use std::time::Duration;
     let port: u16 = std::env::var("PORT")
@@ -202,6 +206,8 @@ async fn language(cx: &Cx, body: Body, next: Next<'_>) -> Result<Response> {
         ))
 )]
 async fn layout(cx: &Cx, slot: Slot<'_>) -> Result<impl View> {
+    let path = topcoat::router::request::try_uri(cx).map_or("", |uri| uri.path());
+    let in_lab = path.starts_with("/lab");
     Ok(view! {
         <!DOCTYPE html>
         <html lang="en">
@@ -226,12 +232,18 @@ async fn layout(cx: &Cx, slot: Slot<'_>) -> Result<impl View> {
                 <script src=(asset!("assets/site.js")) defer="defer"></script>
                 topcoat::dev::script()
             </head>
-            <body>
-                <a class="skip-link" href="#main">(t!(skip_link))</a>
-                header()
-                <main id="main">(slot)</main>
-                footer()
-            </body>
+            if in_lab {
+                <body class="lab-fullbleed">
+                    <main id="main" class="lab-main">(slot)</main>
+                </body>
+            } else {
+                <body>
+                    <a class="skip-link" href="#main">(t!(skip_link))</a>
+                    header()
+                    <main id="main">(slot)</main>
+                    footer()
+                </body>
+            }
         </html>
     })
 }

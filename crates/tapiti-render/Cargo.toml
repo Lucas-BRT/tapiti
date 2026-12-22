@@ -2,12 +2,20 @@
 name = "tapiti-render"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "SVG rendering of Tapiti floor floors (website, docs figures, README and social images)"
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+description = "SVG, PNG, Floor JSON, Tiled, LDtk, and collision-grid exporters for Tapiti floors"
 
 [dependencies]
-tapiti-core = { path = "../tapiti-core" }
+png.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tapiti-core.workspace = true
+thiserror.workspace = true
 
-[lints.rust]
-unsafe_code = "forbid"
+[lints]
+workspace = true

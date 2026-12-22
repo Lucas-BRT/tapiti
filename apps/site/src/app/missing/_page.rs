@@ -13,7 +13,7 @@ use crate::app::{leaf::leaf_chamber, t};
         .title(t!(missing_title))
         .robots(Robots::new().index(false).follow(false)))
 )]
-pub async fn page(cx: &Cx) -> Result<impl View> {
+pub(crate) async fn page(cx: &Cx) -> Result<impl View> {
     Ok(view! {
         (topcoat::router::StatusCode::NOT_FOUND)
         leaf_chamber(missing: true)

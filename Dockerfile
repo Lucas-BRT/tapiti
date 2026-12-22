@@ -6,7 +6,7 @@
 #   * the site (native, the `website` profile: size over speed, see Cargo.toml) and the lab's WebAssembly module build in parallel stages;
 #   * every cargo call has --locked, and every tag and version is pinned (scripts/check-pins.sh looks for newer ones every week).
 
-FROM rust:1.99.1-bookworm AS base
+FROM rust:1.100.1-bookworm AS base
 RUN rustup target add wasm32-unknown-unknown
 WORKDIR /app
 
@@ -35,10 +35,12 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     cargo build --profile website --locked -p tapiti-site \
  && topcoat asset bundle --profile website --package tapiti-site
 
-# ---- the lab: WebAssembly module (builds in parallel with the site) -----------------------------------------
+# ---- the lab: WebAssembly modules (builds in parallel with the site) ---------------------------------------
 FROM tool-chef AS wasm-build
 COPY --from=planner /app/recipe.json recipe.json
-RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked cargo chef cook --release --locked --target wasm32-unknown-unknown --package tapiti-wasm --recipe-path recipe.json
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
+    cargo chef cook --release --locked --target wasm32-unknown-unknown --package tapiti-wasm --recipe-path recipe.json \
+ && cargo chef cook --profile wasm-ui --locked --target wasm32-unknown-unknown --package tapiti-lab-web --recipe-path recipe.json
 COPY --from=tool-wasm-bindgen /usr/local/cargo/bin/wasm-bindgen /usr/local/cargo/bin/
 COPY . .
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked scripts/build-wasm.sh

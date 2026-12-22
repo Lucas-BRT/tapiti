@@ -1,0 +1,51 @@
+[package]
+name = "tapiti-lab-web"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "WebAssembly GPUI entrypoint for the Tapiti /lab workbench"
+
+[lib]
+name = "tapiti_lab"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+wasm-bindgen.workspace = true
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+gpui-kit.workspace = true
+tapiti-ui.workspace = true
+tapiti-core = { workspace = true, default-features = false }
+tapiti-mesh.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+console_error_panic_hook = "0.1"
+js-sys = "0.3"
+web-sys = { version = "0.3", features = [
+    "Blob",
+    "BlobPropertyBag",
+    "Document",
+    "Element",
+    "Event",
+    "File",
+    "FileList",
+    "FileReader",
+    "History",
+    "HtmlAnchorElement",
+    "HtmlElement",
+    "HtmlInputElement",
+    "Location",
+    "MessageEvent",
+    "Storage",
+    "Url",
+    "Window",
+    "Worker",
+    "WorkerOptions",
+    "WorkerType",
+] }
+
+[lints]
+workspace = true

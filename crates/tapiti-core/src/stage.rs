@@ -1,22 +1,35 @@
 use crate::cancel::Cancel;
-use crate::generate::{generate_cancellable, generate_with_progress, Floor, GenerationEvent};
+use crate::generate::{Floor, GenerationEvent, generate_cancellable, generate_with_progress};
 use crate::params::Params;
 use crate::validate::validate;
 
+#[derive(Debug)]
 pub struct Stage {
     pub d: Floor,
     pub violations: Vec<String>,
     pub draws: u32,
 }
 
-/// A valid stage for `seed` and Λ: the generator keeps every constraint it can by construction; the few it can't promise on every draw
-/// (the exit's distance from the entrance on a small floor, V5) are checked by the validator, and the draw is redone from a seed derived
-/// from the first, up to `attempts` times. Returns the stage, its violations (empty when valid) and how many draws it took.
+/// Generates and validates a stage for `seed` and Λ, retrying up to `attempts` times on validator violations.
+///
+/// The generator keeps every constraint it can by construction; the few it cannot promise on every draw
+/// (such as exit distance on a small floor, V5) are checked by the validator and retried from derived seeds.
+///
+/// # Panics
+///
+/// Never panics: `stage_inner` always produces at least one stage when no cancellation token is supplied.
+#[must_use]
+#[expect(clippy::expect_used, reason = "uncancellable stage always yields Some")]
 pub fn stage(seed: u32, p: &Params, attempts: u32) -> Stage {
     stage_inner(seed, p, attempts, None, None).expect("only a cancelled stage gives up")
 }
 
 /// Generate and validate a stage while forwarding geometry events from each draw.
+///
+/// # Panics
+///
+/// Never panics: `stage_inner` always produces at least one stage when no cancellation token is supplied.
+#[expect(clippy::expect_used, reason = "uncancellable stage always yields Some")]
 pub fn stage_with_progress(
     seed: u32,
     p: &Params,

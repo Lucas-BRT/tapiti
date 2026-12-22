@@ -44,7 +44,7 @@ cargo run --release
 
 Pick a layout (grid, or growth, where rooms grow one from another) and a size (small, medium, large or huge) in the top bar, next to the seed and the Generate button; the grid, the leaf chambers and, for growth, where it starts are in their group of the Parameters tab. Change the seed and edit any parameter: the floor is dug again a moment after each change. A very large floor can be stopped with the Cancel button (or <kbd>Esc</kbd>), and the floor on the screen stays. The side panel has two tabs: the parameters (one collapsible group each: Grid and size and Room shapes open, then Corridors and junctions…, plus Growth with the growth layout, with the number of changed ones in the title), and the analysis (charts and plain explanations of what the floor is). A search box opens the groups that have a match. The menu bar has File (open and save a Λ as a JSON file, copy the JSON, copy the floor as SVG, quit), Edit (reset all to the size), View (the theme), Tools (the guided experiments and the JSON editor, in a window) and Help (the shortcuts); the status bar shows how many parameters changed, with a Reset.
 
-Shortcuts: <kbd>Alt</kbd>+<kbd>1</kbd> to <kbd>4</kbd> switch the size, <kbd>Alt</kbd>+<kbd>R</kbd> draws a random seed, <kbd>Alt</kbd>+<kbd>←</kbd> and <kbd>→</kbd> step the seed. Drag the map to pan, scroll to zoom, double-click to fit.
+Shortcuts: <kbd>Alt</kbd>+<kbd>1</kbd> to <kbd>4</kbd> switch the size, <kbd>Alt</kbd>+<kbd>R</kbd> draws a random seed, <kbd>Alt</kbd>+<kbd>←</kbd> and <kbd>→</kbd> step the seed, <kbd>Alt</kbd>+<kbd>B</kbd> collapses or expands the side panel, and <kbd>Ctrl</kbd>+<kbd>Z</kbd> / <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd> undo or redo edits. In 2D Plan mode, drag to pan, scroll to zoom, double-click to fit, drag any pinned room to reposition it, or right-click a pin or forbidden zone to remove it. In 3D View, switch between **Orbit**, **Walk** (with SDF wall-sliding collision, ceiling toggle, and interactive click-to-jump minimap), and guided **Tour**, and swap GPU-procedural material biomes instantly.
 
 ## The website and the lab
 
@@ -94,9 +94,16 @@ The same seed and parameters always give the same floor, native or WebAssembly.
 
 ## Command-line tools
 
+`tapiti-cli` is a standalone headless binary with no graphics dependencies:
+
 ```sh
-cargo run --release -p tapiti-core --example dump               # a hash per stage, to compare two builds
-cargo run -p tapiti-render --example export_svg -- medium 26 floor.svg dark   # size, seed, output, theme
+cargo run --release -p tapiti-cli -- presets
+cargo run --release -p tapiti-cli -- generate --seed 26 --size medium --preset cavern --format svg --theme dark -o floor.svg
+cargo run --release -p tapiti-cli -- generate --seed 26 --size medium --preset catacomb --format glb --biome mossy --tex-resolution 512 --mesh-scale 0.05 -o floor.glb
+cargo run --release -p tapiti-cli -- generate --seed 26 --size medium --format dd2vtt -o floor.dd2vtt
+cargo run --release -p tapiti-cli -- generate --seed 26 --size medium --format tmj -o floor.tmj
+cargo run --release -p tapiti-cli -- batch --from 1 --count 40 --filter "routes>=2,hops>=6" --out-dir out/ --format png
+cargo run --release -p tapiti-cli -- hash --count 10
 cargo bench -p tapiti-core --bench generator                    # Criterion benchmarks
 ```
 

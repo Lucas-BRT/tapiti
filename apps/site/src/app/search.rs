@@ -19,7 +19,7 @@ struct Query {
 
 /// Documentation search: a plain GET form, so it works without a script and can be linked.
 #[page(with(Metadata::new().title(t!(search_title))))]
-pub async fn page(cx: &Cx) -> Result<impl View> {
+pub(crate) async fn page(cx: &Cx) -> Result<impl View> {
     let query: String = query_params::<Query>(cx)?
         .q
         .clone()

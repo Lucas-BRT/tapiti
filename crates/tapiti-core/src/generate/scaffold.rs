@@ -1,6 +1,6 @@
 //! §7.1 Scaffold: blocks on a grid, the big shapes first, then a share of the 1×1 cells dropped (the rest kept in one piece).
 
-use super::*;
+use super::{Block, Gen, GenerationEvent, HashSet, Rand, report_progress};
 
 /// The grid the rooms are laid out on.
 pub(super) struct Scaffold {
@@ -13,13 +13,15 @@ pub(super) struct Scaffold {
     pub(super) neighbors: Vec<Vec<usize>>,
 }
 
-pub(super) fn build_scaffold(
-    g: &mut Gen<'_>,
-    progress: &mut Option<&mut dyn FnMut(GenerationEvent)>,
-) -> Scaffold {
+#[expect(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_possible_wrap,
+    reason = "grid dimensions are small positive integers"
+)]
+fn place_blocks(g: &mut Gen<'_>, cols: i32, rows: i32) -> (Vec<Block>, Vec<i32>) {
     let p = g.p;
-    let (cols, rows, cell_w, cell_h, gap) =
-        (p.cols.max(1), p.rows.max(1), p.cell_w, p.cell_h, p.gap);
     let total = (cols * rows) as usize;
     let mut blocks: Vec<Block> = Vec::new();
     let mut owner = vec![-1i32; total];
@@ -33,19 +35,20 @@ pub(super) fn build_scaffold(
     while tries < p.big * 12 && made < p.big {
         tries += 1;
         let (w, h) = shapes[(g.rng.next() * shapes.len() as f64).floor() as usize];
-        let b = Block {
-            c: (g.rng.next() * cols as f64).floor() as i32,
-            r: (g.rng.next() * rows as f64).floor() as i32,
+        let block = Block {
+            c: (g.rng.next() * f64::from(cols)).floor() as i32,
+            r: (g.rng.next() * f64::from(rows)).floor() as i32,
             w,
             h,
         };
-        let fits =
-            b.c + b.w <= cols && b.r + b.h <= rows && cells_of(&b).iter().all(|c| owner[*c] < 0);
-        if !fits || (used + w * h) as f64 > total as f64 * 0.45 {
+        let fits = block.c + block.w <= cols
+            && block.r + block.h <= rows
+            && cells_of(&block).iter().all(|c| owner[*c] < 0);
+        if !fits || f64::from(used + w * h) > total as f64 * 0.45 {
             continue;
         }
-        blocks.push(b);
-        for c in cells_of(&b) {
+        blocks.push(block);
+        for c in cells_of(&block) {
             owner[c] = (blocks.len() - 1) as i32;
         }
         made += 1;
@@ -63,31 +66,100 @@ pub(super) fn build_scaffold(
             *slot = (blocks.len() - 1) as i32;
         }
     }
-    let touching = |i: usize| -> Vec<usize> {
-        let mut out: Vec<usize> = Vec::new();
-        for cell in cells_of(&blocks[i]) {
-            let (c, r) = (cell as i32 % cols, cell as i32 / cols);
-            for (dc, dr) in [(0, -1), (1, 0), (0, 1), (-1, 0)] {
-                if c + dc < 0 || r + dr < 0 || c + dc >= cols || r + dr >= rows {
-                    continue;
-                }
-                let o = owner[((r + dr) * cols + c + dc) as usize] as usize;
-                if o != i && !out.contains(&o) {
-                    out.push(o);
+    (blocks, owner)
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_possible_wrap,
+    reason = "grid coordinates and block indices are small non-negative integers"
+)]
+fn block_neighbors(blocks: &[Block], owner: &[i32], cols: i32, rows: i32) -> Vec<Vec<usize>> {
+    let cells_of = |b: &Block| -> Vec<usize> {
+        (0..b.w * b.h)
+            .map(|i| ((b.r + i / b.w) * cols + b.c + i % b.w) as usize)
+            .collect()
+    };
+    (0..blocks.len())
+        .map(|i| {
+            let mut out: Vec<usize> = Vec::new();
+            for cell in cells_of(&blocks[i]) {
+                let (c, r) = (cell as i32 % cols, cell as i32 / cols);
+                for (dc, dr) in [(0, -1), (1, 0), (0, 1), (-1, 0)] {
+                    if c + dc < 0 || r + dr < 0 || c + dc >= cols || r + dr >= rows {
+                        continue;
+                    }
+                    let o = owner[((r + dr) * cols + c + dc) as usize] as usize;
+                    if o != i && !out.contains(&o) {
+                        out.push(o);
+                    }
                 }
             }
+            out.sort_unstable();
+            out
+        })
+        .collect()
+}
+
+fn build_grid_lines(g: &mut Gen<'_>, cols: i32, rows: i32) -> (Vec<f64>, Vec<f64>) {
+    let p = g.p;
+    let (cell_w, cell_h, gap) = (p.cell_w, p.cell_h, p.gap);
+    let mut grid_x: Vec<f64> = (0..=cols).map(|i| f64::from(i) * cell_w).collect();
+    let mut grid_y: Vec<f64> = (0..=rows).map(|i| f64::from(i) * cell_h).collect();
+    let requested_jitter = p.layout_jitter.clamp(0.0, 0.45);
+    let minimum_cell_span = 2.0 * gap + 2.0 * (p.width / 2.0 + p.clear) + p.width;
+    let jitter_limit = [cell_w, cell_h].into_iter().fold(0.45f64, |limit, span| {
+        if span > 0.0 {
+            limit.min(((span - minimum_cell_span) / (2.0 * span)).max(0.0))
+        } else {
+            0.0
         }
-        out.sort();
-        out
-    };
+    });
+    let jitter = requested_jitter.min(jitter_limit);
+    if jitter + 1e-9 < requested_jitter {
+        g.log.push(format!(
+            "layout jitter limited to {jitter:.3} (requested {requested_jitter:.3}) to preserve minimum room size"
+        ));
+    }
+    if jitter > 0.0 {
+        let cols_u = usize::try_from(cols).unwrap_or(0);
+        let rows_u = usize::try_from(rows).unwrap_or(0);
+        for x in grid_x.iter_mut().take(cols_u).skip(1) {
+            *x += (g.rng.next() * 2.0 - 1.0) * cell_w * jitter;
+        }
+        for y in grid_y.iter_mut().take(rows_u).skip(1) {
+            *y += (g.rng.next() * 2.0 - 1.0) * cell_h * jitter;
+        }
+    }
+    (grid_x, grid_y)
+}
+
+#[expect(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "grid cell count and drop count are small non-negative values"
+)]
+pub(super) fn build_scaffold(
+    g: &mut Gen<'_>,
+    progress: &mut Option<&mut dyn FnMut(GenerationEvent)>,
+) -> Scaffold {
+    let p = g.p;
+    let (cols, rows) = (p.cols.max(1), p.rows.max(1));
+    let total = (cols * rows) as usize;
+    let (blocks, owner) = place_blocks(g, cols, rows);
+    let neighbors = block_neighbors(&blocks, &owner, cols, rows);
     let mut alive = vec![true; blocks.len()];
     let whole = |alive: &[bool]| -> bool {
-        let first = alive.iter().position(|a| *a).unwrap();
+        let Some(first) = alive.iter().position(|a| *a) else {
+            return false;
+        };
         let mut seen = HashSet::from([first]);
         let mut todo = vec![first];
         let mut i = 0;
         while i < todo.len() {
-            for n in touching(todo[i]) {
+            for &n in &neighbors[todo[i]] {
                 if alive[n] && seen.insert(n) {
                     todo.push(n);
                 }
@@ -115,38 +187,12 @@ pub(super) fn build_scaffold(
             alive[i] = true;
         }
     }
-    let mut grid_x: Vec<f64> = (0..=cols).map(|i| i as f64 * cell_w).collect();
-    let mut grid_y: Vec<f64> = (0..=rows).map(|i| i as f64 * cell_h).collect();
-    let requested_jitter = p.layout_jitter.clamp(0.0, 0.45);
-    let minimum_cell_span = 2.0 * gap + 2.0 * (p.width / 2.0 + p.clear) + p.width;
-    let jitter_limit = [cell_w, cell_h].into_iter().fold(0.45f64, |limit, span| {
-        if span > 0.0 {
-            limit.min(((span - minimum_cell_span) / (2.0 * span)).max(0.0))
-        } else {
-            0.0
-        }
-    });
-    let jitter = requested_jitter.min(jitter_limit);
-    if jitter + 1e-9 < requested_jitter {
-        g.log.push(format!(
-            "layout jitter limited to {:.3} (requested {:.3}) to preserve minimum room size",
-            jitter, requested_jitter
-        ));
-    }
-    if jitter > 0.0 {
-        for x in grid_x.iter_mut().take(cols as usize).skip(1) {
-            *x += (g.rng.next() * 2.0 - 1.0) * cell_w * jitter;
-        }
-        for y in grid_y.iter_mut().take(rows as usize).skip(1) {
-            *y += (g.rng.next() * 2.0 - 1.0) * cell_h * jitter;
-        }
-    }
+    let (grid_x, grid_y) = build_grid_lines(g, cols, rows);
     report_progress(progress, || GenerationEvent::Layout {
         grid_x: grid_x.clone(),
         grid_y: grid_y.clone(),
         corridor_width: p.width,
     });
-    let neighbors = (0..blocks.len()).map(touching).collect();
     Scaffold {
         blocks,
         alive,

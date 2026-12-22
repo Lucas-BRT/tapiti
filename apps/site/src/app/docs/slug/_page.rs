@@ -18,19 +18,17 @@ use crate::{
         async |cx| {
             let title = docs().page(slug(cx)).map(|found| found.title.clone());
             Ok(
-                match title {
-                    Some(title) => Metadata::new().title(format!("{title} · Tapiti")),
-                    None => Metadata::new().robots(
-                        Robots::new().index(false).follow(false),
-                    ),
-                },
+                title.map_or_else(
+                    || Metadata::new().robots(Robots::new().index(false).follow(false)),
+                    |title| Metadata::new().title(format!("{title} · Tapiti")),
+                ),
             )
         },
     ))
 )]
-pub async fn page(cx: &Cx) -> Result<impl View> {
+pub(crate) async fn page(cx: &Cx) -> Result<impl View> {
     let found = docs().page(slug(cx));
-    let body = TrustedHtml(found.map(|p| p.html.clone()).unwrap_or_default());
+    let body = TrustedHtml(found.map_or_else(String::new, |p| p.html.clone()));
     Ok(view! {
         if let Some(page) = found {
             super::super::frame(

@@ -1,5 +1,5 @@
-pub mod _page;
-pub mod slug;
+pub(crate) mod _page;
+pub(crate) mod slug;
 
 use topcoat::{
     Result,
@@ -14,7 +14,11 @@ use crate::{app::t, docs::docs};
 
 /// The documentation's frame: the search box and the list of pages beside whatever `child` shows. `current` is the slug being read.
 #[component]
-pub async fn frame(cx: &Cx, current: &str, #[default] child: Child<'_>) -> Result<impl View> {
+pub(crate) async fn frame(
+    cx: &Cx,
+    current: &str,
+    #[default] child: Child<'_>,
+) -> Result<impl View> {
     let pages = docs().pages();
     Ok(view! {
         <link rel="stylesheet" href=(asset!("assets/docs.css"))>

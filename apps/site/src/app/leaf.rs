@@ -14,7 +14,7 @@ use crate::app::t;
 /// room of the landing page's floor; without it, the same composition drawn in CSS and SVG. `missing` makes it the page for an address
 /// that leads nowhere (the caller sets the 404 status).
 #[component]
-pub async fn leaf_chamber(cx: &Cx, missing: bool) -> Result<impl View> {
+pub(crate) async fn leaf_chamber(cx: &Cx, missing: bool) -> Result<impl View> {
     Ok(view! {
         <link rel="stylesheet" href=(asset!("assets/leaf.css"))>
         scene_backdrop(mode: "leaf", class: "walk-backdrop leaf-backdrop")
@@ -65,6 +65,6 @@ pub async fn leaf_chamber(cx: &Cx, missing: bool) -> Result<impl View> {
         .title(t!(chamber_title))
         .robots(Robots::new().index(false).follow(false)))
 )]
-pub async fn page(cx: &Cx) -> Result<impl View> {
+pub(crate) async fn page(cx: &Cx) -> Result<impl View> {
     Ok(view! { leaf_chamber(missing: false) })
 }

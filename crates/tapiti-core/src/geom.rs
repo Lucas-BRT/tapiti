@@ -1,8 +1,10 @@
-//! Plane geometry of the Tapiti model (`docs/model.md`): directions of the alphabet Θ₈ (multiples of 45°), shapes (polygons
-//! and discs), the distance between two shapes and the band a corridor segment covers. Only `+ − × ÷`, `sqrt` and the libm that ships
-//! inside the WASM module, so it rounds the same in every browser.
+//! Plane geometry of the Tapiti model (`docs/model.md`).
+//!
+//! Covers directions of the alphabet Θ₈ (multiples of 45°), shapes (polygons and discs),
+//! distances between shapes, and corridor bands. Only `+ − × ÷`, `sqrt` and the libm that ships
+//! inside the WASM module are used, so it rounds the same in every browser.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 pub type V = [f64; 2];
 
@@ -19,43 +21,48 @@ pub const DIRS: [V; 8] = [
     [S, -S],
 ];
 
-pub fn dir_of(k: i32) -> V {
+#[must_use]
+pub const fn dir_of(k: i32) -> V {
     DIRS[k.rem_euclid(8) as usize]
 }
 
 /// The turn between directions `a` and `b`, in steps of 45° (0..4).
-pub fn turn_of(a: i32, b: i32) -> i32 {
+#[must_use]
+pub const fn turn_of(a: i32, b: i32) -> i32 {
     let d = (((b - a) % 8) + 8) % 8;
-    if d > 4 {
-        8 - d
-    } else {
-        d
-    }
+    if d > 4 { 8 - d } else { d }
 }
 
-pub fn add(a: V, b: V) -> V {
+#[must_use]
+pub const fn add(a: V, b: V) -> V {
     [a[0] + b[0], a[1] + b[1]]
 }
-pub fn sub(a: V, b: V) -> V {
+#[must_use]
+pub const fn sub(a: V, b: V) -> V {
     [a[0] - b[0], a[1] - b[1]]
 }
-pub fn mul(a: V, s: f64) -> V {
+#[must_use]
+pub const fn mul(a: V, s: f64) -> V {
     [a[0] * s, a[1] * s]
 }
-pub fn dot(a: V, b: V) -> f64 {
+#[must_use]
+pub const fn dot(a: V, b: V) -> f64 {
     a[0] * b[0] + a[1] * b[1]
 }
-pub fn cross(a: V, b: V) -> f64 {
+#[must_use]
+pub const fn cross(a: V, b: V) -> f64 {
     a[0] * b[1] - a[1] * b[0]
 }
+#[must_use]
 pub fn len(a: V) -> f64 {
     (a[0] * a[0] + a[1] * a[1]).sqrt()
 }
+#[must_use]
 pub fn dist(a: V, b: V) -> f64 {
     len(sub(a, b))
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Shape {
     Poly { pts: Vec<V> },
@@ -64,14 +71,14 @@ pub enum Shape {
 
 /// Axis-aligned bounds for a shape, stored separately when the shape is
 /// already owned elsewhere (for example by a room).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct Bounds {
     pub lo: V,
     pub hi: V,
 }
 
 /// A shape with its box, so far-apart shapes are told apart without touching their edges.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Bounded {
     #[serde(flatten)]
     pub shape: Shape,
@@ -81,6 +88,7 @@ pub struct Bounded {
     pub hi: V,
 }
 
+#[must_use]
 pub fn bounds_of(s: &Shape) -> (V, V) {
     match s {
         Shape::Disc { c, r } => ([c[0] - r, c[1] - r], [c[0] + r, c[1] + r]),
@@ -96,11 +104,13 @@ pub fn bounds_of(s: &Shape) -> (V, V) {
     }
 }
 
+#[must_use]
 pub fn shape_bounds(shape: &Shape) -> Bounds {
     let (lo, hi) = bounds_of(shape);
     Bounds { lo, hi }
 }
 
+#[must_use]
 pub fn bounded(shape: Shape) -> Bounded {
     let (lo, hi) = bounds_of(&shape);
     Bounded { shape, lo, hi }
@@ -132,6 +142,7 @@ fn seg_box_gap(a: V, b: V, c: V, d: V) -> f64 {
 }
 
 /// Twice the signed area (shoelace).
+#[must_use]
 pub fn signed_area2(pts: &[V]) -> f64 {
     let mut a = 0.0;
     let n = pts.len();
@@ -143,6 +154,7 @@ pub fn signed_area2(pts: &[V]) -> f64 {
     a
 }
 
+#[must_use]
 pub fn area_of(s: &Shape) -> f64 {
     match s {
         Shape::Disc { r, .. } => std::f64::consts::PI * r * r,
@@ -150,6 +162,11 @@ pub fn area_of(s: &Shape) -> f64 {
     }
 }
 
+#[must_use]
+#[expect(
+    clippy::many_single_char_names,
+    reason = "standard polygon centroid formula variables (s, a, n, j, i, f)"
+)]
 pub fn centroid(s: &Shape) -> V {
     match s {
         Shape::Disc { c, .. } => *c,
@@ -170,13 +187,14 @@ pub fn centroid(s: &Shape) -> V {
 }
 
 /// Even-odd rule.
+#[must_use]
 pub fn inside_poly(pts: &[V], p: V) -> bool {
     let mut inside = false;
     let n = pts.len();
     let mut j = n - 1;
     for i in 0..n {
-        let (xi, yi) = (pts[i][0], pts[i][1]);
-        let (xj, yj) = (pts[j][0], pts[j][1]);
+        let [xi, yi] = pts[i];
+        let [xj, yj] = pts[j];
         if (yi > p[1]) != (yj > p[1]) && p[0] < (xj - xi) * (p[1] - yi) / (yj - yi) + xi {
             inside = !inside;
         }
@@ -186,6 +204,7 @@ pub fn inside_poly(pts: &[V], p: V) -> bool {
 }
 
 /// Distance from `p` to the segment a-b.
+#[must_use]
 pub fn seg_point(p: V, a: V, b: V) -> f64 {
     let ab = sub(b, a);
     let l2 = dot(ab, ab);
@@ -198,6 +217,7 @@ pub fn seg_point(p: V, a: V, b: V) -> f64 {
 }
 
 /// Whether segments a-b and c-d cross or touch.
+#[must_use]
 pub fn segs_cross(a: V, b: V, c: V, d: V) -> bool {
     let d1 = cross(sub(b, a), sub(c, a));
     let d2 = cross(sub(b, a), sub(d, a));
@@ -244,6 +264,7 @@ fn point_shape(p: V, s: &Shape) -> f64 {
 }
 
 /// The least distance between two shapes, 0 when they touch or overlap.
+#[must_use]
 pub fn shape_dist(a: &Shape, b: &Shape) -> f64 {
     match (a, b) {
         (Shape::Disc { c: ca, r: ra }, Shape::Disc { c: cb, r: rb }) => {
@@ -269,8 +290,15 @@ pub fn shape_dist(a: &Shape, b: &Shape) -> f64 {
     }
 }
 
-/// Whether the distance between two shapes is less than `limit`: the same answer as `shape_dist(a, b) < limit`, without working the distance out.
-/// Pairs of edges whose boxes are `limit` apart are skipped, and the first pair closer than it ends the search.
+/// Whether the distance between two shapes is less than `limit`.
+///
+/// Gives the same answer as `shape_dist(a, b) < limit`, skipping edge pairs whose boxes
+/// are at least `limit` apart and stopping at the first pair closer than `limit`.
+#[must_use]
+#[expect(
+    clippy::many_single_char_names,
+    reason = "polygon edge endpoints (p, q, r, s) and indices (i, j)"
+)]
 pub fn shape_within(a: &Shape, b: &Shape, limit: f64) -> bool {
     // Distances are nonnegative, so a nonpositive (or NaN) bound can never
     // satisfy the strict comparison `shape_dist(a, b) < limit`.
@@ -307,6 +335,7 @@ pub fn shape_within(a: &Shape, b: &Shape, limit: f64) -> bool {
 }
 
 /// Whether some shape of `a` is less than `limit` from some shape of `b` (`region_dist(a, b) < limit`, without the distance).
+#[must_use]
 pub fn region_within(a: &[Bounded], b: &[Bounded], limit: f64) -> bool {
     for x in a {
         for y in b {
@@ -323,6 +352,7 @@ pub fn region_within(a: &[Bounded], b: &[Bounded], limit: f64) -> bool {
 
 /// Distance between a list of owned shapes and one shape whose bounds are
 /// stored separately. This lets `Room` keep one copy of its polygon.
+#[must_use]
 pub fn region_shape_dist(region: &[Bounded], shape: &Shape, bounds: Bounds) -> f64 {
     let mut best = f64::INFINITY;
     for part in region {
@@ -344,6 +374,7 @@ pub fn region_shape_dist(region: &[Bounded], shape: &Shape, bounds: Bounds) -> f
     best
 }
 
+#[must_use]
 pub fn region_shape_within(region: &[Bounded], shape: &Shape, bounds: Bounds, limit: f64) -> bool {
     // Same answer as `region_shape_dist(..) < limit`: a part whose box is `limit` away is skipped, the first closer part ends it.
     region.iter().any(|part| {
@@ -359,6 +390,11 @@ pub fn region_shape_within(region: &[Bounded], shape: &Shape, bounds: Bounds, li
 }
 
 /// The rectangle of width `w` along the segment a-b (no caps).
+#[must_use]
+#[expect(
+    clippy::many_single_char_names,
+    reason = "segment endpoints (a, b), width (w), length (l), normal (n), half-offset (h)"
+)]
 pub fn band(a: V, b: V, w: f64) -> Shape {
     let l = dist(a, b);
     let n: V = if l > 0.0 {
@@ -373,11 +409,12 @@ pub fn band(a: V, b: V, w: f64) -> Shape {
 }
 
 /// A regular octagon with edges facing the 8 directions, `w` across: it fills the joint of two bands meeting at 45° or 90°.
+#[must_use]
 pub fn joint(c: V, w: f64) -> Shape {
     let r = w / 2.0 / (std::f64::consts::PI / 8.0).cos();
-    let pts = (0..8)
+    let pts = (0u8..8)
         .map(|i| {
-            let a = std::f64::consts::PI / 8.0 + i as f64 * std::f64::consts::PI / 4.0;
+            let a = std::f64::consts::PI / 8.0 + f64::from(i) * std::f64::consts::PI / 4.0;
             add(c, mul([a.cos(), a.sin()], r))
         })
         .collect();
@@ -385,6 +422,7 @@ pub fn joint(c: V, w: f64) -> Shape {
 }
 
 /// The region of a polyline corridor of width `w`: a band per segment and a joint at each inner vertex.
+#[must_use]
 pub fn corridor_region(pts: &[V], w: f64) -> Vec<Bounded> {
     let mut out: Vec<Bounded> = Vec::with_capacity(pts.len() * 2);
     for i in 1..pts.len() {
@@ -397,6 +435,7 @@ pub fn corridor_region(pts: &[V], w: f64) -> Vec<Bounded> {
 }
 
 /// The least distance between two lists of shapes; a box that is already farther than the best found skips its exact test.
+#[must_use]
 pub fn region_dist(a: &[Bounded], b: &[Bounded]) -> f64 {
     let mut best = f64::INFINITY;
     for x in a {
@@ -414,6 +453,7 @@ pub fn region_dist(a: &[Bounded], b: &[Bounded]) -> f64 {
 }
 
 /// The polyline with its first and/or last point pulled `d` px inward (to test a corridor against the rooms it opens into).
+#[must_use]
 pub fn trim_ends(pts: &[V], d0: f64, d1: f64) -> Vec<V> {
     let mut out = pts.to_vec();
     let n = out.len();
@@ -432,11 +472,13 @@ pub fn trim_ends(pts: &[V], d0: f64, d1: f64) -> Vec<V> {
     out
 }
 
+#[must_use]
 pub fn polyline_length(pts: &[V]) -> f64 {
     pts.windows(2).map(|w| dist(w[0], w[1])).sum()
 }
 
 /// The direction index (0..7) of the segment a→b, or -1 when it is not in Θ₈.
+#[must_use]
 pub fn seg_dir(a: V, b: V) -> i32 {
     let l = dist(a, b);
     if l == 0.0 {
@@ -445,7 +487,7 @@ pub fn seg_dir(a: V, b: V) -> i32 {
     let u = [(b[0] - a[0]) / l, (b[1] - a[1]) / l];
     for (k, d) in DIRS.iter().enumerate() {
         if (u[0] - d[0]).abs() < 1e-6 && (u[1] - d[1]).abs() < 1e-6 {
-            return k as i32;
+            return i32::try_from(k).unwrap_or(-1);
         }
     }
     -1

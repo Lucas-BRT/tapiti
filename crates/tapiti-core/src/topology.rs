@@ -3,19 +3,23 @@
 use crate::generate::{Edge, Node};
 use std::collections::VecDeque;
 
-pub fn shortest_path(
-    node_count: usize,
-    edges: &[Edge],
-    start: usize,
-    goal: usize,
-) -> Option<(Vec<usize>, Vec<usize>)> {
-    if start >= node_count || goal >= node_count {
-        return None;
-    }
+pub(crate) fn build_adjacency(node_count: usize, edges: &[Edge]) -> Vec<Vec<(usize, usize)>> {
     let mut adj = vec![Vec::<(usize, usize)>::new(); node_count];
     for (i, edge) in edges.iter().enumerate() {
         adj[edge.u].push((edge.v, i));
         adj[edge.v].push((edge.u, i));
+    }
+    adj
+}
+
+pub(crate) fn shortest_path_with_adj(
+    adj: &[Vec<(usize, usize)>],
+    start: usize,
+    goal: usize,
+) -> Option<(Vec<usize>, Vec<usize>)> {
+    let node_count = adj.len();
+    if start >= node_count || goal >= node_count {
+        return None;
     }
     let mut parent = vec![None::<(usize, usize)>; node_count];
     let mut seen = vec![false; node_count];
@@ -48,6 +52,19 @@ pub fn shortest_path(
     nodes.reverse();
     path_edges.reverse();
     Some((nodes, path_edges))
+}
+
+pub(crate) fn shortest_path(
+    node_count: usize,
+    edges: &[Edge],
+    start: usize,
+    goal: usize,
+) -> Option<(Vec<usize>, Vec<usize>)> {
+    if start >= node_count || goal >= node_count {
+        return None;
+    }
+    let adj = build_adjacency(node_count, edges);
+    shortest_path_with_adj(&adj, start, goal)
 }
 
 #[derive(Clone, Copy)]
@@ -117,7 +134,7 @@ fn push_flow(
 /// Returns edge connectivity and the residual source/sink regions. Adding an
 /// edge between those two regions crosses every current minimum s-t cut, so it
 /// raises the number of edge-disjoint routes by one.
-pub fn edge_connectivity_frontiers(
+pub(crate) fn edge_connectivity_frontiers(
     node_count: usize,
     edges: &[Edge],
     source: usize,
@@ -147,7 +164,7 @@ pub fn edge_connectivity_frontiers(
             if sent == 0 {
                 break;
             }
-            flow += sent as usize;
+            flow += usize::try_from(sent).unwrap_or(0);
         }
     }
 
@@ -186,7 +203,11 @@ pub fn edge_connectivity_frontiers(
 
 /// Counts components hanging from exactly one edge of the designated main
 /// path, and the greatest room-hop depth among those components.
-pub fn side_branch_stats(nodes: &[Node], edges: &[Edge], main_path: &[usize]) -> (usize, usize) {
+pub(crate) fn side_branch_stats(
+    nodes: &[Node],
+    edges: &[Edge],
+    main_path: &[usize],
+) -> (usize, usize) {
     let mut on_path = vec![false; nodes.len()];
     for &node in main_path {
         if node < on_path.len() {
@@ -263,7 +284,7 @@ pub fn side_branch_stats(nodes: &[Node], edges: &[Edge], main_path: &[usize]) ->
     (branches, max_depth)
 }
 
-pub fn max_degree(node_count: usize, edges: &[Edge]) -> usize {
+pub(crate) fn max_degree(node_count: usize, edges: &[Edge]) -> usize {
     let mut degree = vec![0usize; node_count];
     for edge in edges {
         degree[edge.u] += 1;
@@ -272,7 +293,7 @@ pub fn max_degree(node_count: usize, edges: &[Edge]) -> usize {
     degree.into_iter().max().unwrap_or(0)
 }
 
-pub fn cycle_girth(node_count: usize, edges: &[Edge]) -> Option<usize> {
+pub(crate) fn cycle_girth(node_count: usize, edges: &[Edge]) -> Option<usize> {
     let mut best = usize::MAX;
     let mut adj = vec![Vec::<(usize, usize)>::new(); node_count];
     for (i, edge) in edges.iter().enumerate() {

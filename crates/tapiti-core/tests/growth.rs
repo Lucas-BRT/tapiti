@@ -3,7 +3,7 @@
 //! on purpose when the layout improves, and a test failing means the layout got worse.
 
 use tapiti_core::generate::generate;
-use tapiti_core::params::{params_of_size, rich_of_size, Layout, Params, Size, TopologyProfile};
+use tapiti_core::params::{Layout, Params, Size, TopologyProfile, params_of_size, rich_of_size};
 use tapiti_core::stage::stage;
 
 /// Every option on, with the exit distance of the size (as the apps start from).
@@ -14,9 +14,15 @@ fn grown(size: Size) -> Params {
     p
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "test helper panics on serialization failure"
+)]
 fn without_clock(seed: u32, p: &Params) -> serde_json::Value {
-    let mut v = serde_json::to_value(generate(seed, p)).unwrap();
-    v.as_object_mut().unwrap().remove("phases");
+    let mut v = serde_json::to_value(generate(seed, p)).expect("Floor serializes to JSON");
+    if let Some(obj) = v.as_object_mut() {
+        obj.remove("phases");
+    }
     v
 }
 
@@ -31,16 +37,26 @@ fn a_seed_and_a_lambda_draw_the_same_grown_floor() {
 
 /// How many of `seeds` give a valid floor on the first draw, and with eight draws.
 fn valid_counts(p: &Params, seeds: u32) -> (u32, u32) {
-    let first = (1..=seeds)
-        .filter(|s| stage(*s, p, 1).violations.is_empty())
-        .count() as u32;
-    let eight = (1..=seeds)
-        .filter(|s| stage(*s, p, 8).violations.is_empty())
-        .count() as u32;
+    let first = u32::try_from(
+        (1..=seeds)
+            .filter(|s| stage(*s, p, 1).violations.is_empty())
+            .count(),
+    )
+    .unwrap_or(u32::MAX);
+    let eight = u32::try_from(
+        (1..=seeds)
+            .filter(|s| stage(*s, p, 8).violations.is_empty())
+            .count(),
+    )
+    .unwrap_or(u32::MAX);
     (first, eight)
 }
 
 #[test]
+#[expect(
+    clippy::print_stdout,
+    reason = "diagnostic test reports validity counts"
+)]
 fn grown_floors_are_valid_within_eight_draws() {
     for size in [Size::Medium, Size::Large] {
         let (first, eight) = valid_counts(&grown(size), 20);
@@ -65,6 +81,10 @@ fn grown_floors_are_often_valid_on_the_first_draw() {
 }
 
 /// Rooms that are not leaf chambers, as a share of the grid layout's, over `seeds` seeds.
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "room counts fit well within exact f64 precision"
+)]
 fn room_share(size: Size, seeds: u32) -> f64 {
     let count = |p: &Params, seed: u32| {
         generate(seed, p)
@@ -83,8 +103,13 @@ fn room_share(size: Size, seeds: u32) -> f64 {
 }
 
 #[test]
+#[expect(clippy::print_stdout, reason = "diagnostic test reports room share")]
 fn the_grown_layout_reaches_most_of_the_grids_rooms() {
-    for (size, floor) in [(Size::Medium, 0.7), (Size::Large, 0.7), (Size::Huge, 0.7)] {
+    for (size, floor) in [
+        (Size::Medium, 0.85),
+        (Size::Large, 0.85),
+        (Size::Huge, 0.85),
+    ] {
         let share = room_share(size, 10);
         println!("{}: {share:.2} of the grid's rooms", size.name());
         assert!(share >= floor, "{}: {share:.2} < {floor}", size.name());
@@ -92,17 +117,22 @@ fn the_grown_layout_reaches_most_of_the_grids_rooms() {
 }
 
 #[test]
+#[expect(
+    clippy::print_stdout,
+    reason = "diagnostic test reports leaf chamber counts"
+)]
 fn the_grown_layout_makes_some_leaf_chambers() {
     let p = grown(Size::Huge);
+    let wanted_per_seed = usize::try_from(p.leaves).unwrap_or(0);
     let (made, wanted) = (1..=8u32).fold((0usize, 0usize), |(m, w), s| {
         let d = generate(s, &p);
         (
             m + d.rooms.iter().filter(|r| r.leaf).count(),
-            w + p.leaves as usize,
+            w + wanted_per_seed,
         )
     });
     println!("huge: {made} leaf chambers of {wanted} wanted");
-    assert!(made * 100 >= wanted * 35, "{made} of {wanted}");
+    assert!(made * 100 >= wanted * 70, "{made} of {wanted}");
 }
 
 #[test]
@@ -143,7 +173,7 @@ fn the_first_room_stands_where_growth_start_says() {
             let c = d.rooms[d.entrance.unwrap()].center;
             let (x0, x1) = (d.grid_x[0], *d.grid_x.last().unwrap());
             let (y0, y1) = (d.grid_y[0], *d.grid_y.last().unwrap());
-            let (mx, my) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+            let (mx, my) = (f64::midpoint(x0, x1), f64::midpoint(y0, y1));
             let ok = match start {
                 GrowthStart::North => c[1] < my,
                 GrowthStart::South => c[1] > my,
@@ -156,19 +186,30 @@ fn the_first_room_stands_where_growth_start_says() {
     }
 }
 
-/// With several islands the bridges are single corridors, so independent routes to the exit cannot hold: the requirement is left
-/// out and the log says so, instead of every draw failing T3.
+/// Multi-island growth floors support redundant exit routes via secondary inter-island bridges.
 #[test]
-fn independent_routes_are_left_out_with_several_islands() {
+fn independent_routes_hold_with_several_islands() {
+    use tapiti_core::metrics::metrics_of;
     let mut p = grown(Size::Large);
     p.topology.profile = TopologyProfile::RedundantExit;
-    p.growth.islands = 3;
-    let (_, eight) = valid_counts(&p, 10);
-    assert_eq!(eight, 10);
-    assert!(generate(1, &p)
-        .log
-        .iter()
-        .any(|m| m.contains("not supported with several islands")));
+    p.growth.islands = 2;
+    let mut valid = 0u32;
+    for seed in 1..=10u32 {
+        let s = stage(seed, &p, 8);
+        if s.violations.is_empty() {
+            valid += 1;
+            let m = metrics_of(&s.d);
+            assert!(
+                m.routes_to_exit.unwrap_or(0) >= 2,
+                "seed {seed}: expected >=2 routes, got {:?}",
+                m.routes_to_exit
+            );
+        }
+    }
+    assert!(
+        valid >= 7,
+        "only {valid}/10 multi-island redundant-exit floors valid"
+    );
 }
 
 #[test]

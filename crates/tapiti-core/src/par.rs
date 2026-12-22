@@ -1,7 +1,7 @@
-//! The one place that decides whether work runs in parallel. With the `parallel` feature (rayon) the helpers split a slice over the
-//! thread pool; without it they are plain loops, so the single-threaded WebAssembly build has no threads, workers or special headers.
+//! Parallel execution helper backed by rayon when the `parallel` feature is enabled.
 //!
-//! Both give the same answer in the same order (rayon's indexed collect keeps the order), so a stage never depends on the thread count.
+//! Without `parallel`, helpers run as plain loops so single-threaded WebAssembly builds need no
+//! threads, workers, or special headers. Both modes return results in identical item order.
 
 #[cfg(feature = "parallel")]
 pub fn pmap<T: Sync, R: Send>(xs: &[T], f: impl Fn(&T) -> R + Sync + Send) -> Vec<R> {
@@ -39,6 +39,14 @@ pub fn pflat_min<T: Sync, R: Send>(
 }
 
 /// Threads the pool runs (1 when the build has none).
+#[cfg_attr(
+    not(feature = "parallel"),
+    expect(
+        clippy::missing_const_for_fn,
+        reason = "parallel feature queries rayon::current_num_threads at runtime"
+    )
+)]
+#[must_use]
 pub fn threads() -> usize {
     #[cfg(feature = "parallel")]
     {

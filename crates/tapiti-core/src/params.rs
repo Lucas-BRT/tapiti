@@ -1,8 +1,34 @@
-//! The parameter vector Λ of the Tapiti model (§8): one generator, one Λ that a size preset or the user fills in. The JSON field names are camelCase,
-//! so a Λ copied from one frontend (desktop or web) loads in the other.
+//! The parameter vector Λ of the Tapiti model (§8).
+//!
+//! One generator, one Λ that a size preset or the user fills in. The JSON field names are
+//! camelCase so a Λ copied from one frontend (desktop or web) loads in the other.
 
+use crate::campaign::CampaignSpec;
+use crate::constraints::FloorConstraints;
+use crate::progression::ProgressionSpec;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use thiserror::Error;
+
+/// Error returned by [`Params::validate`] when a parameter falls outside its supported bounds.
+#[derive(Clone, Debug, PartialEq, Error)]
+pub enum ValidationError {
+    #[error("{field} must be between {min} and {max}.")]
+    FloatOutOfRange { field: String, min: f64, max: f64 },
+    #[error("{field} must be between {min} and {max}.")]
+    IntOutOfRange { field: String, min: i32, max: i32 },
+    #[error("{field} must be between 0 and {max}.")]
+    CountOutOfRange { field: String, max: usize },
+    #[error("{field} must be an integer.")]
+    NotAnInteger { field: String },
+    #[error("{field} must be {allowed}.")]
+    InvalidChoice {
+        field: &'static str,
+        allowed: &'static str,
+    },
+    #[error("{field}: {detail}.")]
+    InvalidConstraint { field: String, detail: &'static str },
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ShapeClass {
@@ -26,10 +52,18 @@ pub const CLASSES: [ShapeClass; 5] = [
 ];
 
 impl ShapeClass {
-    pub fn index(self) -> usize {
-        CLASSES.iter().position(|c| *c == self).unwrap()
+    #[must_use]
+    pub const fn index(self) -> usize {
+        match self {
+            Self::Rect => 0,
+            Self::Disc => 1,
+            Self::Oct => 2,
+            Self::L => 3,
+            Self::Star => 4,
+        }
     }
-    pub fn name(self) -> &'static str {
+    #[must_use]
+    pub const fn name(self) -> &'static str {
         ["rect", "disc", "oct", "L", "star"][self.index()]
     }
 }
@@ -45,7 +79,8 @@ pub struct ByClass {
 }
 
 impl ByClass {
-    pub fn get(&self, c: ShapeClass) -> f64 {
+    #[must_use]
+    pub const fn get(&self, c: ShapeClass) -> f64 {
         [self.rect, self.disc, self.oct, self.l, self.star][c.index()]
     }
     const fn new(rect: f64, disc: f64, oct: f64, l: f64, star: f64) -> Self {
@@ -64,10 +99,11 @@ impl ByClass {
 pub enum Proximity {
     Rng,
     Gabriel,
+    Delaunay,
     Near,
 }
 
-fn yes() -> bool {
+const fn yes() -> bool {
     true
 }
 
@@ -116,9 +152,12 @@ impl Default for TopologySpec {
 }
 
 impl TopologySpec {
-    /// The requirements of the profile and the explicit minimums. Side branches and independent routes are measured from the
-    /// path between the entrance and the exit, so without both they cannot hold and are left out.
-    pub fn requirements_with(self, anchors: bool) -> Self {
+    /// The requirements of the profile and the explicit minimums.
+    ///
+    /// Side branches and independent routes are measured from the path between the entrance
+    /// and the exit, so without both they cannot hold and are left out.
+    #[must_use]
+    pub const fn requirements_with(self, anchors: bool) -> Self {
         let mut out = self.requirements();
         if !anchors {
             out.min_branches = 0;
@@ -128,20 +167,37 @@ impl TopologySpec {
         out
     }
 
-    pub fn requirements(self) -> Self {
+    #[must_use]
+    pub const fn requirements(self) -> Self {
         let mut out = self;
-        if out.min_branch_depth > 0 {
-            out.min_branches = out.min_branches.max(1);
+        if out.min_branch_depth > 0 && out.min_branches < 1 {
+            out.min_branches = 1;
         }
         match self.profile {
             TopologyProfile::Classic => {}
             TopologyProfile::Backbone => {
-                out.min_branches = out.min_branches.max(2);
-                out.min_branch_depth = out.min_branch_depth.max(1);
+                if out.min_branches < 2 {
+                    out.min_branches = 2;
+                }
+                if out.min_branch_depth < 1 {
+                    out.min_branch_depth = 1;
+                }
             }
-            TopologyProfile::Hub => out.min_hub_degree = out.min_hub_degree.max(3),
-            TopologyProfile::RedundantExit => out.min_exit_routes = out.min_exit_routes.max(2),
-            TopologyProfile::LongLoop => out.min_cycle_length = out.min_cycle_length.max(4),
+            TopologyProfile::Hub => {
+                if out.min_hub_degree < 3 {
+                    out.min_hub_degree = 3;
+                }
+            }
+            TopologyProfile::RedundantExit => {
+                if out.min_exit_routes < 2 {
+                    out.min_exit_routes = 2;
+                }
+            }
+            TopologyProfile::LongLoop => {
+                if out.min_cycle_length < 4 {
+                    out.min_cycle_length = 4;
+                }
+            }
         }
         out
     }
@@ -257,15 +313,25 @@ pub struct Params {
     // Leaf chambers (§7.6)
     pub leaves: i32,
     pub leaf_classes: ByClass,
-    /// Junction conductance ω_h (§4.2.1): null merges the arms into one space. Shown, not used by the generator.
+    /// Junction conductance `ω_h` (§5.3): `None` merges the arms (`ω_h = ∞`), `Some(0.0)` disables T/X junctions, and finite `w > 0` scales junction weights by `w / (1 + w)` and attenuates junction coupling in `λ₂`.
     pub junction: Option<f64>,
     #[serde(default)]
     pub topology: TopologySpec,
     #[serde(default)]
     pub growth: GrowthSpec,
+    /// Optional progression layer (zones, semantic room tags, lock-and-key).
+    #[serde(default)]
+    pub progression: ProgressionSpec,
+    /// Optional multi-floor campaign configuration (`floors == 1` is a single floor).
+    #[serde(default)]
+    pub campaign: CampaignSpec,
+    /// Optional human-in-the-loop geometric constraints (pinned rooms and forbidden zones).
+    #[serde(default)]
+    pub constraints: FloorConstraints,
 }
 
 /// The pair key of the mixing matrix, the same whatever the order.
+#[must_use]
 pub fn mix_key(a: ShapeClass, b: ShapeClass) -> String {
     let (x, y) = if a.index() <= b.index() {
         (a, b)
@@ -333,25 +399,202 @@ fn base() -> Params {
         junction: None,
         topology: TopologySpec::default(),
         growth: GrowthSpec::default(),
+        progression: ProgressionSpec::default(),
+        campaign: CampaignSpec::default(),
+        constraints: FloorConstraints::default(),
     }
+}
+
+fn check_float(field: &str, value: f64, min: f64, max: f64) -> Result<(), ValidationError> {
+    if value.is_finite() && (min..=max).contains(&value) {
+        Ok(())
+    } else {
+        Err(ValidationError::FloatOutOfRange {
+            field: field.to_owned(),
+            min,
+            max,
+        })
+    }
+}
+
+fn check_int(field: &str, value: i32, min: i32, max: i32) -> Result<(), ValidationError> {
+    if (min..=max).contains(&value) {
+        Ok(())
+    } else {
+        Err(ValidationError::IntOutOfRange {
+            field: field.to_owned(),
+            min,
+            max,
+        })
+    }
+}
+
+fn check_count(field: &str, value: usize, max: usize) -> Result<(), ValidationError> {
+    if value <= max {
+        Ok(())
+    } else {
+        Err(ValidationError::CountOutOfRange {
+            field: field.to_owned(),
+            max,
+        })
+    }
+}
+
+fn check_by_class(name: &str, values: ByClass, min: f64, max: f64) -> Result<(), ValidationError> {
+    for (class, value) in [
+        ("rect", values.rect),
+        ("disc", values.disc),
+        ("oct", values.oct),
+        ("L", values.l),
+        ("star", values.star),
+    ] {
+        check_float(&format!("{name}.{class}"), value, min, max)?;
+    }
+    Ok(())
 }
 
 impl Params {
-    /// The topology requirements this Λ can meet: those that need the path between an entrance and an exit are left out without
-    /// both, and independent routes to the exit are left out with several islands, whose bridges are single corridors.
-    pub fn topology_requirements(&self) -> TopologySpec {
-        let mut out = self
-            .topology
-            .requirements_with(self.entrance && self.exit_room);
-        if self.layout == Layout::Growth && self.growth.islands > 1 {
-            out.min_exit_routes = 1;
+    /// Checks every parameter against its supported domain and finite numeric bounds.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ValidationError`] identifying the first parameter that violates its domain.
+    pub fn validate(&self) -> Result<(), ValidationError> {
+        self.validate_grid_and_corridors()?;
+        for (name, value) in [
+            ("pI", self.p_i),
+            ("pL", self.p_l),
+            ("pZ", self.p_z),
+            ("pW", self.p_w),
+            ("pT", self.p_t),
+            ("pX", self.p_x),
+            ("costBend", self.cost_bend),
+            ("costLen", self.cost_len),
+            ("cost45", self.cost45),
+            ("costFacing", self.cost_facing),
+        ] {
+            check_float(name, value, 0.0, 1000.0)?;
         }
-        out
+        check_by_class("weights", self.weights, 0.0, 1000.0)?;
+        check_by_class("maxOf", self.max_of, 0.0, 10000.0)?;
+        for (class, value) in [
+            ("rect", self.max_of.rect),
+            ("disc", self.max_of.disc),
+            ("oct", self.max_of.oct),
+            ("L", self.max_of.l),
+            ("star", self.max_of.star),
+        ] {
+            if value.fract() != 0.0 {
+                return Err(ValidationError::NotAnInteger {
+                    field: format!("maxOf.{class}"),
+                });
+            }
+        }
+        check_by_class("leafClasses", self.leaf_classes, 0.0, 1000.0)?;
+        for (name, value) in &self.mix {
+            check_float(&format!("mix.{name}"), *value, 0.0, 1.0)?;
+        }
+        if let Some(value) = self.junction {
+            check_float("junction", value, 0.0, 10000.0)?;
+        }
+        check_int("exitDoors", self.exit_doors, 1, 1000)?;
+        check_int("exitMinHops", self.exit_min_hops, 1, 1000)?;
+        check_int("leaves", self.leaves, 0, 1000)?;
+        check_count("topology.minBranches", self.topology.min_branches, 1000)?;
+        check_count(
+            "topology.minBranchDepth",
+            self.topology.min_branch_depth,
+            1000,
+        )?;
+        check_count(
+            "topology.minExitRoutes",
+            self.topology.min_exit_routes,
+            1000,
+        )?;
+        check_count(
+            "topology.minCycleLength",
+            self.topology.min_cycle_length,
+            1000,
+        )?;
+        check_count("topology.minHubDegree", self.topology.min_hub_degree, 1000)?;
+        if !(1..=8).contains(&self.progression.zones) {
+            return Err(ValidationError::CountOutOfRange {
+                field: "progression.zones".into(),
+                max: 8,
+            });
+        }
+        check_count("progression.maxLocks", self.progression.max_locks, 6)?;
+        if !(1..=16).contains(&self.campaign.floors) {
+            return Err(ValidationError::CountOutOfRange {
+                field: "campaign.floors".into(),
+                max: 16,
+            });
+        }
+        self.constraints.validate()?;
+        Ok(())
+    }
+
+    fn validate_grid_and_corridors(&self) -> Result<(), ValidationError> {
+        check_int("cols", self.cols, 1, 64)?;
+        check_int("rows", self.rows, 1, 64)?;
+        check_float("cellW", self.cell_w, 1.0, 5000.0)?;
+        check_float("cellH", self.cell_h, 1.0, 5000.0)?;
+        check_float("gap", self.gap, 0.0, 1000.0)?;
+        check_int("big", self.big, 0, 1000)?;
+        check_float("drop", self.drop, 0.0, 1.0)?;
+        check_float("layoutJitter", self.layout_jitter, 0.0, 0.45)?;
+        check_float("homophily", self.homophily, -1.0, 1.0)?;
+        check_float("portStep", self.port_step, 0.1, 10000.0)?;
+        check_float("width", self.width, 0.1, 10000.0)?;
+        check_float("clear", self.clear, 0.0, 1000.0)?;
+        check_float("exit", self.exit, 0.1, 10000.0)?;
+        check_float("seg", self.seg, 0.1, 10000.0)?;
+        check_float("minLen", self.min_len, 0.1, 10000.0)?;
+        check_float("near", self.near, 0.1, 10000.0)?;
+        check_float("delta", self.delta, 0.0, 1.0)?;
+        if !matches!(self.m, 4 | 8) {
+            return Err(ValidationError::InvalidChoice {
+                field: "m",
+                allowed: "4 or 8",
+            });
+        }
+        if !matches!(self.disc_ports, 4 | 8 | 16) {
+            return Err(ValidationError::InvalidChoice {
+                field: "discPorts",
+                allowed: "4, 8 or 16",
+            });
+        }
+        if !matches!(self.max_bends, 0 | 1 | 2 | 4 | 5 | 6) {
+            return Err(ValidationError::InvalidChoice {
+                field: "maxBends",
+                allowed: "0, 1, 2, 4, 5 or 6",
+            });
+        }
+        check_int("growth.rooms", self.growth.rooms, 0, 2000)?;
+        check_int("growth.branch", self.growth.branch, 1, 16)?;
+        check_int("growth.depth", self.growth.depth, 1, 200)?;
+        check_int("growth.islands", self.growth.islands, 1, 16)?;
+        check_float("growth.cluster", self.growth.cluster, -10.0, 10.0)?;
+        check_float("growth.reach", self.growth.reach, 0.0, 20.0)?;
+        check_int("starCells", self.star_cells, 1, 1000)?;
+        Ok(())
+    }
+
+    /// The topology requirements this Λ can meet.
+    ///
+    /// Requirements that need the path between an entrance and an exit are left out without
+    /// both. Multi-island growth floors support independent routes to the exit via secondary
+    /// inter-island bridges.
+    #[must_use]
+    pub const fn topology_requirements(&self) -> TopologySpec {
+        self.topology
+            .requirements_with(self.entrance && self.exit_room)
     }
 }
 
-/// A starting size for the floor: the grid and how many large blocks and leaf chambers go with it. A quick way to begin;
-/// every other parameter stays at its default and any value can be changed afterwards.
+/// A starting size for the floor: the grid, large blocks, and leaf chambers.
+///
+/// Every other parameter stays at its default and any value can be changed afterwards.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Size {
     Small,
@@ -361,24 +604,35 @@ pub enum Size {
 }
 
 impl Size {
-    pub const ALL: [Size; 4] = [Size::Small, Size::Medium, Size::Large, Size::Huge];
+    pub const ALL: [Self; 4] = [Self::Small, Self::Medium, Self::Large, Self::Huge];
 
-    pub fn name(self) -> &'static str {
+    #[must_use]
+    pub const fn name(self) -> &'static str {
         ["small", "medium", "large", "huge"][self as usize]
     }
 
     /// The size at position `n` (1 to 4) of `ALL`, clamped.
-    pub fn of_index(n: usize) -> Size {
-        Size::ALL[n.clamp(1, 4) - 1]
+    #[must_use]
+    pub const fn of_index(n: usize) -> Self {
+        let clamped = if n < 1 {
+            1
+        } else if n > 4 {
+            4
+        } else {
+            n
+        };
+        Self::ALL[clamped - 1]
     }
 
     /// Columns by rows of the grid.
-    pub fn grid(self) -> (i32, i32) {
+    #[must_use]
+    pub const fn grid(self) -> (i32, i32) {
         [(4, 3), (6, 5), (10, 8), (16, 12)][self as usize]
     }
 }
 
 /// Λ of a size: the grid, about one large block in seven cells, one leaf chamber in eight and the exit distance that fits.
+#[must_use]
 pub fn params_of_size(size: Size) -> Params {
     let mut p = base();
     let (cols, rows) = size.grid();
@@ -392,8 +646,11 @@ pub fn params_of_size(size: Size) -> Params {
     p
 }
 
-/// `params_of_size` with every shape, junction and connection option switched on, for tests, benchmarks and demos: a floor that
-/// uses the whole generator. It is not a preset of the apps, which start from `params_of_size`.
+/// `params_of_size` with every shape, junction and connection option switched on.
+///
+/// Intended for tests, benchmarks and demos: a floor that uses the whole generator.
+/// It is not a preset of the apps, which start from `params_of_size`.
+#[must_use]
 pub fn rich_of_size(size: Size) -> Params {
     let mut p = params_of_size(size);
     p.m = 8;

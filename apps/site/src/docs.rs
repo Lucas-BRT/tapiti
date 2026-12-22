@@ -1,5 +1,5 @@
 //! The documentation: the repository's Markdown files (`docs/`) rendered once at startup, plus a generated parameter
-//! reference. Math is written as `$…$` / `$$…$$` and becomes MathML on the server, so the pages need no script and no font files.
+//! reference. Math is written as `$…$` / `$$…$$` and becomes `MathML` on the server, so the pages need no script and no font files.
 
 use pulldown_cmark::{CowStr, Event, HeadingLevel, Options, Parser, Tag, TagEnd, html};
 use pulldown_latex::{
@@ -12,7 +12,7 @@ use std::fmt::Write;
 use std::sync::OnceLock;
 use tapiti_schema::{FieldKind, ParamGroup};
 
-pub const GITHUB_BLOB: &str = "https://github.com/Lucas-BRT/tapiti/blob/main";
+pub(crate) const GITHUB_BLOB: &str = "https://github.com/Lucas-BRT/tapiti/blob/main";
 
 /// A documentation page: where its Markdown lives.
 struct Source {
@@ -61,41 +61,47 @@ const SOURCES: &[Source] = &[
 ];
 
 #[derive(Clone, Debug)]
-pub struct TocEntry {
-    pub level: u8,
-    pub id: String,
-    pub text: String,
+pub(crate) struct TocEntry {
+    pub(crate) level: u8,
+    pub(crate) id: String,
+    pub(crate) text: String,
 }
 
 /// One heading and the text under it, for search.
 #[derive(Clone, Debug)]
-pub struct Section {
-    pub heading: String,
-    pub id: String,
-    pub text: String,
+pub(crate) struct Section {
+    pub(crate) heading: String,
+    pub(crate) id: String,
+    pub(crate) text: String,
 }
 
 #[derive(Clone, Debug)]
-pub struct Page {
-    pub slug: &'static str,
-    pub title: String,
-    pub html: String,
-    pub toc: Vec<TocEntry>,
-    pub sections: Vec<Section>,
+pub(crate) struct Page {
+    pub(crate) slug: &'static str,
+    pub(crate) title: String,
+    pub(crate) html: String,
+    pub(crate) toc: Vec<TocEntry>,
+    pub(crate) sections: Vec<Section>,
     /// Number of math spans in the source and number of `<math>` elements produced (they must match).
-    #[allow(dead_code)] // read by the tests that pin the math pipeline
-    pub math_spans: usize,
-    #[allow(dead_code)]
-    pub math_rendered: usize,
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "read by the tests that pin the math pipeline")
+    )]
+    pub(crate) math_spans: usize,
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "read by the tests that pin the math pipeline")
+    )]
+    pub(crate) math_rendered: usize,
     /// Where to read or edit the source on GitHub.
-    pub source_url: String,
+    pub(crate) source_url: String,
 }
 
-pub struct Docs {
+pub(crate) struct Docs {
     pages: Vec<Page>,
 }
 
-pub fn docs() -> &'static Docs {
+pub(crate) fn docs() -> &'static Docs {
     static DOCS: OnceLock<Docs> = OnceLock::new();
     DOCS.get_or_init(|| Docs {
         pages: SOURCES.iter().map(build).collect(),
@@ -103,11 +109,11 @@ pub fn docs() -> &'static Docs {
 }
 
 impl Docs {
-    pub fn pages(&self) -> &[Page] {
+    pub(crate) fn pages(&self) -> &[Page] {
         &self.pages
     }
 
-    pub fn page(&self, slug: &str) -> Option<&Page> {
+    pub(crate) fn page(&self, slug: &str) -> Option<&Page> {
         self.pages.iter().find(|p| p.slug == slug)
     }
 }
@@ -131,7 +137,7 @@ fn options() -> Options {
         | Options::ENABLE_MATH
 }
 
-/// MathML for a TeX formula, or `None` when it does not parse.
+/// `MathML` for a TeX formula, or `None` when it does not parse.
 fn mathml(tex: &str, display: bool) -> Option<String> {
     let storage = Storage::new();
     let mut events = Vec::new();
@@ -234,40 +240,42 @@ fn rewrite_link(dest: &str) -> String {
     dest.to_string()
 }
 
-fn render(markdown: &str, slug: &'static str) -> Page {
+fn parse_markdown_events(markdown: &str) -> (Vec<Event<'_>>, usize, usize) {
     let mut math_spans = 0;
     let mut math_rendered = 0;
-    let mut events: Vec<Event> = Vec::new();
+    let mut events: Vec<Event<'_>> = Vec::new();
     for event in Parser::new_ext(markdown, options()) {
         events.push(match event {
-            Event::InlineMath(tex) | Event::DisplayMath(tex)
-                if {
-                    math_spans += 1;
-                    false
-                } =>
-            {
-                Event::Text(tex)
+            Event::InlineMath(tex) => {
+                math_spans += 1;
+                mathml(&tex, false).map_or_else(
+                    || {
+                        Event::Html(
+                            format!("<code class=\"math-error\">{}</code>", escape(&tex)).into(),
+                        )
+                    },
+                    |m| {
+                        math_rendered += 1;
+                        Event::Html(format!("{m}\u{200b}").into())
+                    },
+                )
             }
-            Event::InlineMath(tex) => match mathml(&tex, false) {
-                Some(m) => {
-                    math_rendered += 1;
-                    Event::Html(format!("{m}\u{200b}").into())
-                }
-                None => Event::Html(
-                    format!("<code class=\"math-error\">{}</code>", escape(&tex)).into(),
-                ),
-            },
-            Event::DisplayMath(tex) => match mathml(&tex, true) {
-                Some(m) => {
-                    math_rendered += 1;
-                    Event::Html(
-                        format!("<div class=\"math-display\" tabindex=\"0\">{m}</div>").into(),
-                    )
-                }
-                None => {
-                    Event::Html(format!("<pre class=\"math-error\">{}</pre>", escape(&tex)).into())
-                }
-            },
+            Event::DisplayMath(tex) => {
+                math_spans += 1;
+                mathml(&tex, true).map_or_else(
+                    || {
+                        Event::Html(
+                            format!("<pre class=\"math-error\">{}</pre>", escape(&tex)).into(),
+                        )
+                    },
+                    |m| {
+                        math_rendered += 1;
+                        Event::Html(
+                            format!("<div class=\"math-display\" tabindex=\"0\">{m}</div>").into(),
+                        )
+                    },
+                )
+            }
             Event::Start(Tag::Link {
                 link_type,
                 dest_url,
@@ -282,6 +290,11 @@ fn render(markdown: &str, slug: &'static str) -> Page {
             other => other,
         });
     }
+    (events, math_spans, math_rendered)
+}
+
+fn render(markdown: &str, slug: &'static str) -> Page {
+    let (events, math_spans, math_rendered) = parse_markdown_events(markdown);
     // Search text: plain text per section, plus the TeX of math (with Greek letters spelled as letters).
     let mut title = String::new();
     let mut toc = Vec::new();
@@ -291,7 +304,7 @@ fn render(markdown: &str, slug: &'static str) -> Page {
         text: String::new(),
     }];
     let mut used_ids: HashMap<String, usize> = HashMap::new();
-    let mut out_events: Vec<Event> = Vec::new();
+    let mut out_events: Vec<Event<'_>> = Vec::new();
     let mut i = 0;
     let mut raw_math = markdown_math(markdown).into_iter();
     while i < events.len() {
@@ -309,13 +322,13 @@ fn render(markdown: &str, slug: &'static str) -> Page {
                 let base = slugify(&text);
                 let count = used_ids.entry(base.clone()).or_insert(0);
                 let id = if *count == 0 {
-                    base.clone()
+                    base
                 } else {
                     format!("{base}-{count}")
                 };
                 *count += 1;
                 if level_number == 1 && title.is_empty() {
-                    title = text.clone();
+                    title.clone_from(&text);
                     out_events.push(Event::Html(format!("<h1 id=\"{id}\">").into()));
                 } else {
                     out_events.push(Event::Html(format!("<h{level_number} id=\"{id}\">").into()));
@@ -341,20 +354,21 @@ fn render(markdown: &str, slug: &'static str) -> Page {
                 i = j + 1;
             }
             event => {
-                let section = sections.last_mut().expect("there is always a section");
-                match event {
-                    Event::Text(t) | Event::Code(t) => {
-                        section.text.push_str(t);
-                        section.text.push(' ');
-                    }
-                    Event::SoftBreak | Event::HardBreak => section.text.push(' '),
-                    Event::Html(h) if h.contains("<math") => {
-                        if let Some(tex) = raw_math.next() {
-                            section.text.push_str(&greek_aliases(&tex));
+                if let Some(section) = sections.last_mut() {
+                    match event {
+                        Event::Text(t) | Event::Code(t) => {
+                            section.text.push_str(t);
                             section.text.push(' ');
                         }
+                        Event::SoftBreak | Event::HardBreak => section.text.push(' '),
+                        Event::Html(h) if h.contains("<math") => {
+                            if let Some(tex) = raw_math.next() {
+                                section.text.push_str(&greek_aliases(&tex));
+                                section.text.push(' ');
+                            }
+                        }
+                        _ => {}
                     }
-                    _ => {}
                 }
                 out_events.push(event.clone());
                 i += 1;
@@ -382,7 +396,7 @@ fn render(markdown: &str, slug: &'static str) -> Page {
     }
 }
 
-fn heading_number(level: HeadingLevel) -> u8 {
+const fn heading_number(level: HeadingLevel) -> u8 {
     match level {
         HeadingLevel::H1 => 1,
         HeadingLevel::H2 => 2,
@@ -481,6 +495,7 @@ fn group_table(html: &mut String, group: &ParamGroup) {
                     format!("{min} – {max}")
                 }
             }
+            FieldKind::OptionalNumber { min, max } => format!("blank (∞), or {min} – {max}"),
             FieldKind::Boolean => "on / off".into(),
             FieldKind::Choice(options) => options
                 .iter()
@@ -503,19 +518,19 @@ fn group_table(html: &mut String, group: &ParamGroup) {
 // ---- Search ------------------------------------------------------------------------------------------
 
 #[derive(Clone, Debug)]
-pub struct Hit {
-    pub slug: &'static str,
-    pub page_title: String,
-    pub heading: String,
-    pub id: String,
-    pub snippet: String,
+pub(crate) struct Hit {
+    pub(crate) slug: &'static str,
+    pub(crate) page_title: String,
+    pub(crate) heading: String,
+    pub(crate) id: String,
+    pub(crate) snippet: String,
 }
 
 /// Longest query accepted, in characters.
-pub const MAX_QUERY: usize = 80;
+pub(crate) const MAX_QUERY: usize = 80;
 
 /// Sections containing every word of `query`, best first. Plain substring search, case-insensitive.
-pub fn search(query: &str) -> Vec<Hit> {
+pub(crate) fn search(query: &str) -> Vec<Hit> {
     let query: String = query.chars().take(MAX_QUERY).collect();
     let words: Vec<String> = query
         .split_whitespace()

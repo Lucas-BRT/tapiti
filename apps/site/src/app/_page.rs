@@ -1,3 +1,8 @@
+#![expect(
+    clippy::too_many_lines,
+    reason = "declarative Topcoat landing page view"
+)]
+
 use topcoat::{
     Result,
     asset::asset,
@@ -8,12 +13,12 @@ use topcoat::{
 
 use super::walk::{ROOM_IDS, plate, room, route, step, token, walk_backdrop};
 use crate::{
-    app::{leaf, t},
+    app::{docs::slug, leaf, t},
     floor::{self, TrustedHtml},
 };
 
 #[page]
-pub async fn page(cx: &Cx) -> Result<impl View> {
+pub(crate) async fn page(cx: &Cx) -> Result<impl View> {
     let shapes = floor::shapes(t!(shapes_figure_label).resolve(cx).into_owned());
     let (rejected, violations) =
         floor::rejected(t!(rejected_figure_label).resolve(cx).into_owned());
@@ -24,6 +29,12 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
         .resolve(cx)
         .into_owned();
     let speed = floor::speed();
+    let lab_3d_href_hero = format!(
+        "{}?v=3d&preset=catacomb&mat=mossy&cam=walk",
+        href!(crate::app::lab::page).resolve(cx)
+    );
+    let lab_3d_href_run = lab_3d_href_hero.clone();
+    let lab_3d_href_final = lab_3d_href_hero.clone();
     // For whoever reads the source.
     let hint = TrustedHtml(format!(
         "<!-- a dead end, off the map: {} -->",
@@ -44,6 +55,7 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                         <a class="button primary" href=(href!(crate::app::lab::page))>
                             (t!(cta_lab))
                         </a>
+                        <a class="button" href=(lab_3d_href_hero)>(t!(cta_walk_3d))</a>
                         <a class="button" href=(href!(crate::app::docs::_page::page))>
                             (t!(cta_docs))
                         </a>
@@ -162,7 +174,17 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                         </div>
                         <div>
                             <dt>(t!(run_desktop))</dt>
-                            <dd><code>"cargo run --release"</code></dd>
+                            <dd>
+                                <code>
+                                    "curl -fsSL https://raw.githubusercontent.com/Lucas-BRT/tapiti/main/install.sh | bash"
+                                </code>
+                                " · "
+                                <a
+                                    href=(href!(slug::_page::page, slug: "getting-started"))
+                                >
+                                    (t!(run_desktop_installers))
+                                </a>
+                            </dd>
                         </div>
                         <div>
                             <dt>(t!(run_crate))</dt>
@@ -170,6 +192,18 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                                 <code>
                                     "tapiti-core = { git = \"https://github.com/Lucas-BRT/tapiti\" }"
                                 </code>
+                            </dd>
+                        </div>
+                        <div>
+                            <dt>(t!(run_exports))</dt>
+                            <dd>(t!(run_exports_list))</dd>
+                        </div>
+                        <div>
+                            <dt>(t!(run_3d))</dt>
+                            <dd>
+                                (t!(run_3d_desc))
+                                " · "
+                                <a href=(lab_3d_href_run)>(t!(cta_walk_3d))</a>
                             </dd>
                         </div>
                         <div>
@@ -191,6 +225,7 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                         <a class="button primary" href=(href!(crate::app::lab::page))>
                             (t!(cta_lab))
                         </a>
+                        <a class="button" href=(lab_3d_href_final)>(t!(cta_walk_3d))</a>
                         <a class="button" href=(href!(crate::app::docs::_page::page))>
                             (t!(cta_docs))
                         </a>

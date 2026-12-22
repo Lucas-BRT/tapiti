@@ -34,7 +34,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - run: shellcheck install.sh scripts/package-linux.sh scripts/package-macos.sh scripts/test-linux-packages.sh
+      - run: shellcheck install.sh .github/scripts/package-linux.sh .github/scripts/package-macos.sh .github/scripts/test-linux-packages.sh
 
   # Format, lints and tests of the Rust crates. Dependencies and build outputs are cached by rust-cache.
   rust:
@@ -45,19 +45,27 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
-          toolchain: 1.99.1
+          toolchain: 1.100.1
           components: rustfmt, clippy
       - name: System libraries of the desktop app
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxi-dev libxrandr-dev libgl1-mesa-dev
+          sudo apt-get install -y --no-install-recommends libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-dev libxcb1-dev libxcursor-dev libxi-dev libxrandr-dev libfontconfig1-dev libgl1-mesa-dev libvulkan-dev
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop' }}
           shared-key: workspace
+      - name: Nextest CLI (cached by version)
+        id: nextest
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cargo/bin/cargo-nextest
+          key: cargo-nextest-0.9.143
+      - if: steps.nextest.outputs.cache-hit != 'true'
+        run: cargo install cargo-nextest --version 0.9.143 --locked
       - run: cargo fmt --check --all
-      - run: cargo clippy -p tapiti-core -p tapiti-site -p tapiti-render -p tapiti-schema -p tapiti-desktop --no-deps -- -D warnings
-      - run: cargo test --release -p tapiti-core -p tapiti-render -p tapiti-schema -p tapiti-site -p tapiti-desktop
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo nextest run --locked --workspace --profile ci --cargo-profile release
 
   # The desktop app on Windows, which the releases ship: it must build and pass its lints and tests there.
   windows:
@@ -68,14 +76,22 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
-          toolchain: 1.99.1
+          toolchain: 1.100.1
           components: clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop' }}
           key: windows
-      - run: cargo clippy -p tapiti-desktop --no-deps -- -D warnings
-      - run: cargo test --release -p tapiti-desktop
+      - name: Nextest CLI (cached by version)
+        id: nextest
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cargo/bin/cargo-nextest
+          key: cargo-nextest-0.9.143
+      - if: steps.nextest.outputs.cache-hit != 'true'
+        run: cargo install cargo-nextest --version 0.9.143 --locked
+      - run: cargo clippy --locked -p tapiti-desktop --all-targets -- -D warnings
+      - run: cargo nextest run --locked -p tapiti-desktop --profile ci --cargo-profile release
 
   # Topcoat's own formatter and the translation check (no unused or missing message).
   site:
@@ -86,7 +102,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
-          toolchain: 1.99.1
+          toolchain: 1.100.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop' }}
@@ -116,7 +132,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
-          toolchain: 1.99.1
+          toolchain: 1.100.1
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
@@ -134,7 +150,8 @@ jobs:
         with:
           node-version: 22
       - run: scripts/build-wasm.sh
-      - run: node --check apps/site/assets/lab/lab.js && node --check apps/site/assets/lab/worker.js
+      - run: cargo clippy --locked -p tapiti-lab-web --target wasm32-unknown-unknown -- -D warnings
+      - run: node --check apps/site/assets/lab/lab-boot.js && node --check apps/site/assets/lab/worker.js
       - run: node --check apps/site/assets/walk/build.js && node --check apps/site/assets/walk/scene.js && node --check scripts/vendor-three.mjs
       - run: for f in scripts/*.mjs; do node --check "$f"; done
       - run: node scripts/walk-check.mjs
@@ -148,7 +165,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
-          toolchain: 1.99.1
+          toolchain: 1.100.1
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
@@ -181,7 +198,7 @@ jobs:
         with:
           node-version: 22
       - run: scripts/build-wasm.sh
-      - run: cargo build --release -p tapiti-site && topcoat asset bundle --release --package tapiti-site
+      - run: cargo build --locked --release -p tapiti-site && topcoat asset bundle --release --package tapiti-site
       - name: Start the site
         run: |
           TAPITI_LAB_PKG="$PWD/apps/site/pkg" PORT=3000 target/release/tapiti-site > site.log 2>&1 &

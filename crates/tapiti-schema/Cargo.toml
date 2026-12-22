@@ -2,13 +2,20 @@
 name = "tapiti-schema"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
 description = "The parameters of the Tapiti generator as data: groups, fields, ranges and help"
 
-[dev-dependencies]
-tapiti-core = { path = "../tapiti-core", default-features = false }
-serde_json = "1"
+[dependencies]
+serde.workspace = true
+tapiti-core = { workspace = true, default-features = false }
 
-[lints.rust]
-unsafe_code = "forbid"
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

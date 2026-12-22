@@ -4,12 +4,18 @@
 use std::time::{Duration, Instant};
 use tapiti_core::cancel::Cancel;
 use tapiti_core::generate::{generate, generate_cancellable};
-use tapiti_core::params::{params_of_size, rich_of_size, Layout, Params, Size};
+use tapiti_core::params::{Layout, Params, Size, params_of_size, rich_of_size};
 use tapiti_core::stage::{stage, stage_cancellable};
 
+#[expect(
+    clippy::expect_used,
+    reason = "test helper panics on serialization failure"
+)]
 fn without_clock(floor: &tapiti_core::generate::Floor) -> serde_json::Value {
-    let mut v = serde_json::to_value(floor).unwrap();
-    v.as_object_mut().unwrap().remove("phases");
+    let mut v = serde_json::to_value(floor).expect("Floor serializes to JSON");
+    if let Some(obj) = v.as_object_mut() {
+        obj.remove("phases");
+    }
     v
 }
 

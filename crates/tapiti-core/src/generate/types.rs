@@ -1,9 +1,12 @@
 //! Doors, rooms, edges, candidates and the finished `Floor`.
 
-use super::*;
+use super::{Bounded, Bounds, Params, Serialize, Shape, ShapeClass, V};
+pub use crate::constraints::{Rect, Role};
+use crate::progression::Progression;
+use serde::Deserialize;
 
 /// A door (§3): where on the room's outline a corridor meets it and the direction (0..7, ×45°) it leaves in.
-#[derive(Clone, Copy, Debug, Serialize)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct Port {
     pub room: usize,
     pub p: V,
@@ -12,23 +15,7 @@ pub struct Port {
     pub embed: f64,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Role {
-    Entrance,
-    Exit,
-    Plain,
-}
-
-#[derive(Clone, Copy, Debug, Serialize)]
-pub struct Rect {
-    pub x0: f64,
-    pub y0: f64,
-    pub x1: f64,
-    pub y1: f64,
-}
-
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Room {
     pub id: usize,
     pub cls: ShapeClass,
@@ -45,9 +32,11 @@ pub struct Room {
     pub leaf: bool,
     pub alive: bool,
     pub role: Role,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pinned: bool,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Node {
     Room { room: usize },
@@ -55,7 +44,7 @@ pub enum Node {
 }
 
 /// A branch of a corridor between two nodes of H (§5.1): a room or a junction at each end.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Edge {
     pub id: usize,
@@ -69,7 +58,7 @@ pub struct Edge {
     pub region: Vec<Bounded>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RouteType {
     I,
     L,
@@ -77,7 +66,7 @@ pub enum RouteType {
     W,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Candidate {
     pub a: usize,
     pub b: usize,
@@ -92,7 +81,7 @@ pub struct Candidate {
 
 /// The compact candidate geometry sent to the viewer. Search-only ports,
 /// weights and collision regions are released after generation.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CandidateView {
     pub a: usize,
     pub b: usize,
@@ -101,7 +90,7 @@ pub struct CandidateView {
     pub kind: RouteType,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Floor {
     pub params: Params,
@@ -124,8 +113,11 @@ pub struct Floor {
     pub pairs: Vec<[usize; 2]>,
     pub dropped: Vec<V>,
     pub log: Vec<String>,
-    /// Milliseconds each phase of the generator took, in order (rooms, candidates, tree, β_max, cycles, leaf chambers).
+    /// Milliseconds each phase of the generator took, in order (rooms, candidates, tree, `β_max`, cycles, leaf chambers).
     pub phases: Vec<(String, f64)>,
+    /// Optional deterministic progression layer (zones, tags, lock-and-key pairs).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progression: Option<Progression>,
 }
 
 /// A lightweight event stream for drawing a floor while it is being built.
@@ -149,6 +141,7 @@ pub enum GenerationEvent {
 
 impl Floor {
     /// The entrance, or the first live room when the floor has none: where reading the floor from one room starts.
+    #[must_use]
     pub fn origin(&self) -> usize {
         self.entrance
             .or_else(|| self.rooms.iter().find(|r| r.alive).map(|r| r.id))

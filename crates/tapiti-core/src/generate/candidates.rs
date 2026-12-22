@@ -1,6 +1,10 @@
 //! Corridor candidates and the options the search chooses from.
 
-use super::*;
+use super::{
+    Bounded, Candidate, Params, Port, Room, RouteType, SpatialHash, TOUCH, V, dir_of, dist, dot,
+    for_each_route, outside_region, polyline_length, region_of, region_shape_within, seg_dir,
+    shape_within, slide, sub, turn_of,
+};
 
 #[derive(Clone, Copy)]
 pub(super) struct Block {
@@ -68,24 +72,27 @@ pub(super) fn regions_may_be_within(a: &[Bounded], b: &[Bounded], limit: f64) ->
     a.iter().any(|x| b.iter().any(|y| box_gap(x, y) <= limit))
 }
 
-pub(super) fn mix_of(p: &Params, rooms: &[Room], a: usize, b: usize) -> f64 {
-    let (x, y) = (rooms[a].cls, rooms[b].cls);
-    let (x, y) = if x.index() <= y.index() {
-        (x, y)
+pub(super) fn mix_of(p: &Params, rooms: &[Room], room_a: usize, room_b: usize) -> f64 {
+    let (cls_x, cls_y) = (rooms[room_a].cls, rooms[room_b].cls);
+    let (cls_x, cls_y) = if cls_x.index() <= cls_y.index() {
+        (cls_x, cls_y)
     } else {
-        (y, x)
+        (cls_y, cls_x)
     };
     // The key is at most "rect-rect" (9 bytes): built on the stack, no String per lookup.
     let mut buf = [0u8; 16];
-    let (nx, ny) = (x.name().as_bytes(), y.name().as_bytes());
+    let (nx, ny) = (cls_x.name().as_bytes(), cls_y.name().as_bytes());
     buf[..nx.len()].copy_from_slice(nx);
     buf[nx.len()] = b'-';
     buf[nx.len() + 1..nx.len() + 1 + ny.len()].copy_from_slice(ny);
-    let key = std::str::from_utf8(&buf[..nx.len() + 1 + ny.len()]).unwrap();
-    *p.mix.get(key).unwrap_or(&1.0)
+    std::str::from_utf8(&buf[..nx.len() + 1 + ny.len()])
+        .ok()
+        .and_then(|key| p.mix.get(key))
+        .copied()
+        .unwrap_or(1.0)
 }
 
-pub(super) fn type_weight(p: &Params, t: RouteType) -> f64 {
+pub(super) const fn type_weight(p: &Params, t: RouteType) -> f64 {
     match t {
         RouteType::I => p.p_i,
         RouteType::L => p.p_l,
@@ -95,6 +102,7 @@ pub(super) fn type_weight(p: &Params, t: RouteType) -> f64 {
 }
 
 /// The corridors that may join rooms a and b (§7.3 steps 2 to 5), the best `keep` by cost, each with distinct doors.
+#[must_use]
 pub fn candidates_for(
     pr: &Params,
     rooms: &[Room],
@@ -116,34 +124,53 @@ pub(super) fn candidates_for_indexed(
     candidates_for_with_index(pr, rooms, a, b, keep, Some(room_index))
 }
 
-pub(super) fn candidates_for_with_index(
-    pr: &Params,
-    rooms: &[Room],
-    a: usize,
-    b: usize,
-    keep: usize,
-    room_index: Option<&SpatialHash>,
-) -> Vec<Candidate> {
-    let (ra, rb) = (&rooms[a], &rooms[b]);
-    if mix_of(pr, rooms, a, b) <= 0.0 || shape_within(&ra.shape, &rb.shape, pr.min_len) {
-        return Vec::new();
+#[expect(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "port counts and route bend counts are small non-negative integers"
+)]
+fn facing_ports(r: &Room, other: &Room) -> Vec<Port> {
+    let to = sub(other.center, r.center);
+    let ps: Vec<Port> = r
+        .ports
+        .iter()
+        .filter(|p| dot(dir_of(p.k), to) > 0.0)
+        .copied()
+        .collect();
+    let stride = ((ps.len() as f64 / 14.0).ceil() as usize).max(1);
+    ps.into_iter()
+        .enumerate()
+        .filter(|(i, _)| i % stride == 0)
+        .map(|(_, p)| p)
+        .collect()
+}
+
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "route bend count is small and exact in f64"
+)]
+fn score_route(pts: &[V], kind: RouteType, length: f64, pr: &Params) -> f64 {
+    let bends = (pts.len() - 2) as f64;
+    let mut forty_five = 0i32;
+    let mut previous = None;
+    for w in pts.windows(2) {
+        let direction = seg_dir(w[0], w[1]);
+        if previous.is_some_and(|old| turn_of(old, direction) == 1) {
+            forty_five += 1;
+        }
+        previous = Some(direction);
     }
-    let facing = |r: &Room, other: &Room| -> Vec<Port> {
-        let to = sub(other.center, r.center);
-        let ps: Vec<Port> = r
-            .ports
-            .iter()
-            .filter(|p| dot(dir_of(p.k), to) > 0.0)
-            .copied()
-            .collect();
-        let stride = ((ps.len() as f64 / 14.0).ceil() as usize).max(1);
-        ps.into_iter()
-            .enumerate()
-            .filter(|(i, _)| i % stride == 0)
-            .map(|(_, p)| p)
-            .collect()
-    };
-    let (fa, fb) = (facing(ra, rb), facing(rb, ra));
+    pr.cost_bend * bends + pr.cost_len * length + pr.cost45 * f64::from(forty_five)
+        - if kind == RouteType::I {
+            pr.cost_facing
+        } else {
+            0.0
+        }
+}
+
+fn port_pairs(ra: &Room, rb: &Room, pr: &Params) -> Vec<(Port, Port)> {
+    let (fa, fb) = (facing_ports(ra, rb), facing_ports(rb, ra));
     let mut tries: Vec<(Port, Port)> = Vec::new();
     for pa in &fa {
         for pb in &fb {
@@ -158,6 +185,22 @@ pub(super) fn candidates_for_with_index(
             }
         }
     }
+    tries
+}
+
+pub(super) fn candidates_for_with_index(
+    pr: &Params,
+    rooms: &[Room],
+    a: usize,
+    b: usize,
+    keep: usize,
+    room_index: Option<&SpatialHash>,
+) -> Vec<Candidate> {
+    let (ra, rb) = (&rooms[a], &rooms[b]);
+    if mix_of(pr, rooms, a, b) <= 0.0 || shape_within(&ra.shape, &rb.shape, pr.min_len) {
+        return Vec::new();
+    }
+    let tries = port_pairs(ra, rb, pr);
     let mut out: Vec<Candidate> = Vec::new();
     let others: Vec<&Room> = if room_index.is_none() {
         rooms.iter().filter(|o| o.id != a && o.id != b).collect()
@@ -193,42 +236,33 @@ pub(super) fn candidates_for_with_index(
             let mut ok = !region_shape_within(&outside, &ra.shape, ra.bounds, TOUCH)
                 && !region_shape_within(&outside, &rb.shape, rb.bounds, TOUCH);
             if ok {
-                ok = if let Some(index) = room_index {
-                    !index.query_region(&region, pr.clear).into_iter().any(|id| {
-                        id != a
-                            && id != b
-                            && region_shape_within(
-                                &region,
-                                &rooms[id].shape,
-                                rooms[id].bounds,
-                                pr.clear,
-                            )
-                    })
-                } else {
-                    !others.iter().any(|other| {
-                        region_shape_within(&region, &other.shape, other.bounds, pr.clear)
-                    })
-                };
+                ok = room_index.map_or_else(
+                    || {
+                        !others.iter().any(|other| {
+                            region_shape_within(&region, &other.shape, other.bounds, pr.clear)
+                        })
+                    },
+                    |index| {
+                        !index.query_region(&region, pr.clear).into_iter().any(|id| {
+                            id != a
+                                && id != b
+                                && region_shape_within(
+                                    &region,
+                                    &rooms[id].shape,
+                                    rooms[id].bounds,
+                                    pr.clear,
+                                )
+                        })
+                    },
+                );
+            }
+            if ok && !pr.constraints.forbidden_zones.is_empty() {
+                ok = !pr.constraints.region_hits_forbidden(&region, pr.clear);
             }
             if !ok {
                 return;
             }
-            let bends = (pts.len() - 2) as f64;
-            let mut forty_five = 0;
-            let mut previous = None;
-            for w in pts.windows(2) {
-                let direction = seg_dir(w[0], w[1]);
-                if previous.is_some_and(|old| turn_of(old, direction) == 1) {
-                    forty_five += 1;
-                }
-                previous = Some(direction);
-            }
-            let cost = pr.cost_bend * bends + pr.cost_len * length + pr.cost45 * forty_five as f64
-                - if kind == RouteType::I {
-                    pr.cost_facing
-                } else {
-                    0.0
-                };
+            let cost = score_route(&pts, kind, length, pr);
             out.push(Candidate {
                 a,
                 b,
@@ -241,7 +275,7 @@ pub(super) fn candidates_for_with_index(
             });
         });
     }
-    out.sort_by(|x, y| x.cost.partial_cmp(&y.cost).unwrap());
+    out.sort_by(|x, y| x.cost.total_cmp(&y.cost));
     let mut kept: Vec<Candidate> = Vec::new();
     for c in out {
         if kept.len() >= keep {

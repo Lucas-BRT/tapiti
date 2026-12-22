@@ -23,7 +23,7 @@ fn scene_enabled() -> bool {
 }
 
 /// The id of each room's section, in walking order. The route links to these.
-pub const ROOM_IDS: [&str; STATIONS] = [
+pub(crate) const ROOM_IDS: [&str; STATIONS] = [
     "entrance", "shapes", "gate", "dig", "numbers", "run", "stairs",
 ];
 
@@ -51,7 +51,7 @@ fn floor_label(cx: &Cx) -> String {
 /// One room of the walk: a section at least one screen tall on wide screens. Each room lays its text out its own way (see landing.css);
 /// there is no box around it, the scene shows through.
 #[component]
-pub async fn room(
+pub(crate) async fn room(
     cx: &Cx,
     id: &'static str,
     station: u8,
@@ -66,7 +66,11 @@ pub async fn room(
 
 /// A floor figure on its map plate, with a caption under it.
 #[component]
-pub async fn plate(cx: &Cx, caption: String, #[default] child: Child<'_>) -> Result<impl View> {
+pub(crate) async fn plate(
+    cx: &Cx,
+    caption: String,
+    #[default] child: Child<'_>,
+) -> Result<impl View> {
     Ok(view! {
         <figure class="plate">
             (child)
@@ -78,7 +82,7 @@ pub async fn plate(cx: &Cx, caption: String, #[default] child: Child<'_>) -> Res
 /// The route at the right edge: the floor as a small map with a "you are here" dot, then every room by name, as links, the current one
 /// marked. All of it works without scripts; the script only moves the dot and the mark. The pause control appears with the scene.
 #[component]
-pub async fn route(cx: &Cx) -> Result<impl View> {
+pub(crate) async fn route(cx: &Cx) -> Result<impl View> {
     let svg = floor::walk_svg(floor_label(cx));
     let stations = floor::stations();
     let names: Vec<String> = (0..STATIONS).map(|i| station_name(cx, i)).collect();
@@ -123,7 +127,7 @@ pub async fn route(cx: &Cx) -> Result<impl View> {
 /// The slot the 3D scene draws into: a fixed backdrop with a canvas and the data the script needs. `mode` is `landing` or `leaf`; what
 /// the backdrop holds without the scene (the dimmed map, or nothing) is its child. Off with `TAPITI_SCENE=off`: then only the child shows.
 #[component]
-pub async fn scene_backdrop(
+pub(crate) async fn scene_backdrop(
     cx: &Cx,
     mode: &'static str,
     class: &'static str,
@@ -155,14 +159,14 @@ pub async fn scene_backdrop(
 
 /// The floor behind the page. The scene draws over it; without that scene, it stays as a dimmed map.
 #[component]
-pub async fn walk_backdrop(cx: &Cx) -> Result<impl View> {
+pub(crate) async fn walk_backdrop(cx: &Cx) -> Result<impl View> {
     let svg = floor::walk_svg(floor_label(cx));
     Ok(view! { scene_backdrop(mode: "landing", class: "walk-backdrop", (svg)) })
 }
 
 /// A room drawn in one of the five shapes, coloured like the floors: `rect`, `disc`, `oct`, `L` or `star`.
 #[component]
-pub async fn token(cx: &Cx, shape: &'static str) -> Result<impl View> {
+pub(crate) async fn token(cx: &Cx, shape: &'static str) -> Result<impl View> {
     Ok(view! {
         <svg class="token" viewBox="0 0 48 48" aria-hidden="true">
             match shape {
@@ -194,7 +198,11 @@ pub async fn token(cx: &Cx, shape: &'static str) -> Result<impl View> {
 
 /// One step of "how a floor is dug": a room token beside the step's text.
 #[component]
-pub async fn step(cx: &Cx, shape: &'static str, #[default] child: Child<'_>) -> Result<impl View> {
+pub(crate) async fn step(
+    cx: &Cx,
+    shape: &'static str,
+    #[default] child: Child<'_>,
+) -> Result<impl View> {
     Ok(view! {
         <li class="step">
             token(shape: shape)

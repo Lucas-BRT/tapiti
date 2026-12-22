@@ -1,0 +1,36 @@
+[package]
+name = "tapiti-ui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "Shared GPUI workbench UI for Tapiti desktop and web"
+
+[dependencies]
+gpui-kit.workspace = true
+tapiti-core = { workspace = true, default-features = false }
+tapiti-mesh.workspace = true
+tapiti-render.workspace = true
+tapiti-schema.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+smallvec = "1"
+web-time = "1"
+wgpu = { version = "31", default-features = false, features = ["wgsl"] }
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+futures-executor = "0.3"
+image = { version = "0.25", default-features = false }
+wgpu = { version = "31", default-features = false, features = ["wgsl", "vulkan", "metal", "dx12", "gles"] }
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+js-sys = "0.3"
+wasm-bindgen = { workspace = true }
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = ["Document", "Element", "HtmlCanvasElement", "HtmlElement", "CssStyleDeclaration", "Window"] }
+wgpu = { version = "31", default-features = false, features = ["wgsl", "webgpu", "webgl"] }
+
+[lints]
+workspace = true
