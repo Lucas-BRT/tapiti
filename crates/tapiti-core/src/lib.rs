@@ -22,6 +22,7 @@ pub mod params;
 pub mod progression;
 pub(crate) mod rng;
 pub(crate) mod spatial;
+pub(crate) mod spectral;
 pub mod stage;
 pub(crate) mod topology;
 pub mod validate;

@@ -2,6 +2,7 @@
 
 use crate::generate::{Edge, Floor, Node, Room};
 use crate::geom::polyline_length;
+use crate::spectral::RoomGraph;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
@@ -72,7 +73,11 @@ impl Tarjan<'_> {
     }
 }
 
-fn room_hops_in_adj(nodes: &[Node], adj: &[Vec<(usize, usize)>], from: usize) -> Vec<f64> {
+pub(crate) fn room_hops_in_adj(
+    nodes: &[Node],
+    adj: &[Vec<(usize, usize)>],
+    from: usize,
+) -> Vec<f64> {
     let mut out = vec![f64::INFINITY; nodes.len()];
     out[from] = 0.0;
     let mut dq: VecDeque<usize> = VecDeque::from([from]);
@@ -93,187 +98,23 @@ fn room_hops_in_adj(nodes: &[Node], adj: &[Vec<(usize, usize)>], from: usize) ->
     out
 }
 
-fn room_laplacian(
-    d: &Floor,
+/// The longest shortest walk between two rooms, in room hops.
+fn room_diameter(
+    nodes: &[Node],
     adj: &[Vec<(usize, usize)>],
     rooms: &[&Room],
     room_node: &[usize],
-) -> (Vec<f64>, f64) {
-    let nodes = &d.nodes;
-    let junction = d.params.junction;
-    let mut diameter = 0.0f64;
-    let n = rooms.len();
-    // One contiguous allocation avoids one `Vec` header/allocation per row and
-    // improves locality in the dense Jacobi eigensolver.
-    let mut lap = vec![0.0f64; n * n];
-    for (ri, r) in rooms.iter().enumerate() {
-        let h = room_hops_in_adj(nodes, adj, room_node[r.id]);
-        for (i, distance) in h.iter().enumerate() {
-            if matches!(nodes[i], Node::Room { .. }) && distance.is_finite() {
-                diameter = diameter.max(*distance);
-            }
-        }
-        if junction.is_none() {
-            for (oj, o) in rooms.iter().enumerate().skip(ri + 1) {
-                #[expect(
-                    clippy::float_cmp,
-                    reason = "BFS hop counts are exact integer values stored as f64"
-                )]
-                if h[room_node[o.id]] == 1.0 {
-                    lap[ri * n + oj] -= 1.0;
-                    lap[oj * n + ri] -= 1.0;
-                    lap[ri * n + ri] += 1.0;
-                    lap[oj * n + oj] += 1.0;
-                }
-            }
-        }
-    }
-    if let Some(omega) = junction {
-        lap = weighted_room_laplacian(nodes, &d.edges, adj, rooms, omega);
-    }
-    (lap, diameter)
-}
-
-/// Effective room Laplacian under finite junction conductance `ω_h` via Kron/Schur reduction.
-///
-/// Each edge incident to a junction of degree `k` carries conductance `k · ω / (1 + ω)`, so
-/// eliminating a single degree-`k` junction yields pairwise effective conductance `ω / (1 + ω)`
-/// between its rooms and converges smoothly to the unweighted room Laplacian as `ω -> ∞`.
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "junction degrees are small counts"
-)]
-fn weighted_room_laplacian(
-    nodes: &[Node],
-    edges: &[Edge],
-    adj: &[Vec<(usize, usize)>],
-    rooms: &[&Room],
-    omega: f64,
-) -> Vec<f64> {
-    let n = rooms.len();
-    let mut room_index = vec![usize::MAX; nodes.len()];
-    for (ri, r) in rooms.iter().enumerate() {
-        for (ni, node) in nodes.iter().enumerate() {
-            if matches!(node, Node::Room { room } if *room == r.id) {
-                room_index[ni] = ri;
-                break;
-            }
-        }
-    }
-    let mut junc_index = vec![usize::MAX; nodes.len()];
-    let mut m = 0usize;
-    for (ni, node) in nodes.iter().enumerate() {
-        if matches!(node, Node::Junction { .. }) {
-            junc_index[ni] = m;
-            m += 1;
-        }
-    }
-    let factor = if !omega.is_finite() || omega <= 0.0 {
-        0.0
-    } else {
-        omega / (1.0 + omega)
-    };
-    let mut room_block = vec![0.0f64; n * n];
-    let mut cross_block = vec![0.0f64; n * m];
-    let mut junc_block = vec![0.0f64; m * m];
-    for e in edges {
-        let (ru, rv) = (room_index[e.u], room_index[e.v]);
-        let (ju, jv) = (junc_index[e.u], junc_index[e.v]);
-        if ru != usize::MAX && rv != usize::MAX {
-            room_block[ru * n + rv] -= 1.0;
-            room_block[rv * n + ru] -= 1.0;
-            room_block[ru * n + ru] += 1.0;
-            room_block[rv * n + rv] += 1.0;
-        } else if factor > 0.0 {
-            if ru != usize::MAX && jv != usize::MAX {
-                let w = adj[e.v].len().max(1) as f64 * factor;
-                room_block[ru * n + ru] += w;
-                junc_block[jv * m + jv] += w;
-                cross_block[ru * m + jv] -= w;
-            } else if rv != usize::MAX && ju != usize::MAX {
-                let w = adj[e.u].len().max(1) as f64 * factor;
-                room_block[rv * n + rv] += w;
-                junc_block[ju * m + ju] += w;
-                cross_block[rv * m + ju] -= w;
-            } else if ju != usize::MAX && jv != usize::MAX {
-                let deg = adj[e.u].len().max(adj[e.v].len()).max(1) as f64;
-                let w = deg * factor;
-                junc_block[ju * m + ju] += w;
-                junc_block[jv * m + jv] += w;
-                junc_block[ju * m + jv] -= w;
-                junc_block[jv * m + ju] -= w;
-            }
-        }
-    }
-    if m == 0 || factor <= 0.0 {
-        return room_block;
-    }
-    kron_reduce(&mut room_block, &cross_block, &junc_block, n, m);
-    room_block
-}
-
-/// Applies the Schur complement `room_block -= cross_block * junc_block^-1 * cross_block^T`.
-fn kron_reduce(
-    room_block: &mut [f64],
-    cross_block: &[f64],
-    junc_block: &[f64],
-    n: usize,
-    m: usize,
-) {
-    let stride = m + n;
-    let mut aug = vec![0.0f64; m * stride];
-    for r in 0..m {
-        for c in 0..m {
-            aug[r * stride + c] = junc_block[r * m + c];
-        }
-        for c in 0..n {
-            aug[r * stride + m + c] = cross_block[c * m + r];
-        }
-    }
-    for col in 0..m {
-        let mut pivot = col;
-        let mut best = aug[col * stride + col].abs();
-        for row in (col + 1)..m {
-            let v = aug[row * stride + col].abs();
-            if v > best {
-                best = v;
-                pivot = row;
-            }
-        }
-        if best < 1e-15 {
-            continue;
-        }
-        if pivot != col {
-            for k in col..stride {
-                aug.swap(col * stride + k, pivot * stride + k);
-            }
-        }
-        let diag = aug[col * stride + col];
-        for k in col..stride {
-            aug[col * stride + k] /= diag;
-        }
-        for row in 0..m {
-            if row == col {
-                continue;
-            }
-            let scale = aug[row * stride + col];
-            if scale.abs() < 1e-15 {
-                continue;
-            }
-            for k in col..stride {
-                aug[row * stride + k] -= scale * aug[col * stride + k];
-            }
-        }
-    }
-    for i in 0..n {
-        for j in 0..n {
-            let mut sum = 0.0;
-            for k in 0..m {
-                sum += cross_block[i * m + k] * aug[k * stride + m + j];
-            }
-            room_block[i * n + j] -= sum;
-        }
-    }
+) -> f64 {
+    crate::par::pmap(rooms, |r| {
+        room_hops_in_adj(nodes, adj, room_node[r.id])
+            .into_iter()
+            .zip(nodes)
+            .filter(|(hops, node)| matches!(node, Node::Room { .. }) && hops.is_finite())
+            .map(|(hops, _)| hops)
+            .fold(0.0, f64::max)
+    })
+    .into_iter()
+    .fold(0.0, f64::max)
 }
 
 /// Edge-disjoint routes entrance → exit (Menger): unit-capacity max flow on H.
@@ -322,7 +163,7 @@ fn edge_disjoint_routes(
     routes
 }
 
-fn floor_graph(d: &Floor) -> (Vec<Vec<(usize, usize)>>, Vec<usize>) {
+pub(crate) fn floor_graph(d: &Floor) -> (Vec<Vec<(usize, usize)>>, Vec<usize>) {
     let mut adj: Vec<Vec<(usize, usize)>> = vec![Vec::new(); d.nodes.len()];
     for ed in &d.edges {
         adj[ed.u].push((ed.v, ed.id));
@@ -388,13 +229,9 @@ pub fn metrics_of(d: &Floor) -> Metrics {
     tarjan.dfs(start_node, None);
 
     let from_start = room_hops_in_adj(&d.nodes, &adj, start_node);
-    let (lap, diameter) = room_laplacian(d, &adj, &rooms, &room_node);
+    let diameter = room_diameter(&d.nodes, &adj, &rooms, &room_node);
     let routes_to_exit =
         exit_node.map(|exit_target| edge_disjoint_routes(&d.edges, &adj, start_node, exit_target));
-
-    // λ₂ of the room graph's Laplacian (rooms joined through any corridor), by Jacobi rotations.
-    let mut eig = jacobi(lap, rooms.len());
-    eig.sort_by(f64::total_cmp);
 
     let by_class = rooms.iter().fold(BTreeMap::new(), |mut map, r| {
         *map.entry(r.cls.name().to_string()).or_insert(0) += 1;
@@ -442,51 +279,7 @@ pub fn metrics_of(d: &Floor) -> Metrics {
         deepest_branch,
         max_node_degree: crate::topology::max_degree(d.nodes.len(), &d.edges),
         geometric_path_to_exit,
-        lambda2: if eig.len() > 1 { eig[1] } else { 0.0 },
+        lambda2: RoomGraph::of_floor(d, &adj, &rooms, &room_node).lambda2(),
         by_class,
     }
-}
-
-/// The eigenvalues of a small symmetric matrix (cyclic Jacobi).
-#[expect(
-    clippy::many_single_char_names,
-    reason = "standard cyclic Jacobi rotation variables (a, n, p, q, t, c, s, k)"
-)]
-fn jacobi(mut a: Vec<f64>, n: usize) -> Vec<f64> {
-    for _ in 0..60 {
-        let mut off = 0.0;
-        for i in 0..n {
-            for j in (i + 1)..n {
-                let value = a[i * n + j];
-                off += value * value;
-            }
-        }
-        if off < 1e-18 {
-            break;
-        }
-        for p in 0..n {
-            for q in (p + 1)..n {
-                let apq = a[p * n + q];
-                if apq.abs() < 1e-15 {
-                    continue;
-                }
-                let theta = (a[q * n + q] - a[p * n + p]) / (2.0 * apq);
-                let sign = if theta >= 0.0 { 1.0 } else { -1.0 };
-                let t = sign / (theta.abs() + (theta * theta + 1.0).sqrt());
-                let c = 1.0 / (t * t + 1.0).sqrt();
-                let s = t * c;
-                for k in 0..n {
-                    let (akp, akq) = (a[k * n + p], a[k * n + q]);
-                    a[k * n + p] = c * akp - s * akq;
-                    a[k * n + q] = s * akp + c * akq;
-                }
-                for k in 0..n {
-                    let (apk, aqk) = (a[p * n + k], a[q * n + k]);
-                    a[p * n + k] = c * apk - s * aqk;
-                    a[q * n + k] = s * apk + c * aqk;
-                }
-            }
-        }
-    }
-    (0..n).map(|i| a[i * n + i]).collect()
 }
