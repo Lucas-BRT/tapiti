@@ -18,7 +18,9 @@ mod imp {
     use tapiti_mesh::{MeshOptions, build_floor_mesh};
     use tapiti_ui::history::FavoriteEntry;
     use tapiti_ui::permalink::{PermalinkState, decode_query, encode_query};
-    use tapiti_ui::{BenchmarkKind, ExplorerCard, GeneratedPayload, HostEvent, WorkbenchHost};
+    use tapiti_ui::{
+        BenchmarkKind, ExplorerCard, GeneratedPayload, HostEvent, Timings, WorkbenchHost, timed,
+    };
     use wasm_bindgen::JsCast as _;
     use wasm_bindgen::prelude::*;
 
@@ -31,6 +33,7 @@ mod imp {
         draws: u32,
         metrics: Metrics,
         ms: f64,
+        metrics_ms: f64,
     }
 
     #[derive(Deserialize)]
@@ -144,7 +147,8 @@ mod imp {
                 let result = serde_json::from_str::<StageAnswer>(&payload)
                     .map_err(|e| format!("Decode floor failed: {e}"))
                     .map(|ans| {
-                        let mesh = Arc::new(build_floor_mesh(&ans.floor, &MeshOptions::default()));
+                        let (mesh, mesh_ms) =
+                            timed(|| build_floor_mesh(&ans.floor, &MeshOptions::default()));
                         let phases = ans
                             .floor
                             .phases
@@ -155,12 +159,16 @@ mod imp {
                         let seed = ans.floor.seed;
                         GeneratedPayload {
                             floor: Arc::new(ans.floor),
-                            mesh,
+                            mesh: Arc::new(mesh),
                             campaign: None,
                             metrics: ans.metrics,
                             violations: ans.violations,
                             draws: ans.draws,
-                            elapsed_ms: ans.ms,
+                            timings: Timings {
+                                generation: ans.ms,
+                                metrics: ans.metrics_ms,
+                                mesh: mesh_ms,
+                            },
                             size,
                             seed: if seed == 0 { fallback_seed } else { seed },
                             phases,
@@ -168,7 +176,7 @@ mod imp {
                     });
                 push_event(HostEvent::Generated {
                     work_id: id,
-                    result,
+                    result: result.map(Box::new),
                 });
             }
             "campaign" => {
@@ -186,8 +194,9 @@ mod imp {
                             .first()
                             .cloned()
                             .ok_or_else(|| "Empty campaign".to_string())?;
-                        let metrics = metrics_of(&first);
-                        let mesh = Arc::new(build_floor_mesh(&first, &MeshOptions::default()));
+                        let (metrics, metrics_ms) = timed(|| metrics_of(&first));
+                        let (mesh, mesh_ms) =
+                            timed(|| build_floor_mesh(&first, &MeshOptions::default()));
                         let phases = first
                             .phases
                             .iter()
@@ -197,12 +206,17 @@ mod imp {
                         let violations = camp.violations.clone();
                         Ok(GeneratedPayload {
                             floor: Arc::new(first),
-                            mesh,
+                            mesh: Arc::new(mesh),
                             campaign: Some(Arc::new(camp)),
                             metrics,
                             violations,
                             draws: 1,
-                            elapsed_ms: 0.0,
+                            // The worker does not time campaigns.
+                            timings: Timings {
+                                generation: 0.0,
+                                metrics: metrics_ms,
+                                mesh: mesh_ms,
+                            },
                             size,
                             seed,
                             phases,
@@ -210,7 +224,7 @@ mod imp {
                     });
                 push_event(HostEvent::Generated {
                     work_id: id,
-                    result,
+                    result: result.map(Box::new),
                 });
             }
             "explore_floors" => {

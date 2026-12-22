@@ -73,6 +73,8 @@ fn phase_name(name: &str) -> &str {
         "β_max" => "Loop capacity",
         "cycles" => "Adding loops",
         "leaf chambers" => "Leaf chambers",
+        "metrics" => "Measuring",
+        "mesh" => "3D mesh",
         other => other,
     }
 }
@@ -219,7 +221,7 @@ fn overview_card(map: &GeneratedPayload, pal: &MapPalette) -> Div {
                     pal,
                 ))
                 .child(tile(
-                    format!("{:.1} ms", map.elapsed_ms),
+                    format!("{:.1} ms", map.timings.total()),
                     "Build time",
                     &format!("{} attempt(s)", map.draws),
                     pal,
@@ -382,8 +384,10 @@ fn phases_card(map: &GeneratedPayload, pal: &MapPalette) -> Option<Div> {
         .floor
         .phases
         .iter()
+        .map(|(name, ms)| (name.as_str(), *ms))
+        .chain([("metrics", map.timings.metrics), ("mesh", map.timings.mesh)])
         .enumerate()
-        .map(|(i, (name, ms))| Bar::new(phase_name(name), *ms, palette[i % palette.len()]))
+        .map(|(i, (name, ms))| Bar::new(phase_name(name), ms, palette[i % palette.len()]))
         .collect();
     Some(card(
         "Where the time went",

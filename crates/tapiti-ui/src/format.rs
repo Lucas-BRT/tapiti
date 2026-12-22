@@ -113,10 +113,12 @@ pub fn summary(map: &GeneratedPayload) -> String {
         format!("\nWarnings: {}", map.violations.join("; "))
     };
     format!(
-        "{size} size · seed {seed} · {validity} · one floor generated in {ms:.1} ms · {draws} attempt(s)\n{rooms} rooms · {edges} corridors · β={beta} · δ={delta:.2} · {routes} routes to the exit\n{phases}{warnings}",
+        "{size} size · seed {seed} · {validity} · one floor generated in {ms:.1} ms (metrics {metrics_ms:.1} ms, 3D mesh {mesh_ms:.1} ms) · {draws} attempt(s)\n{rooms} rooms · {edges} corridors · β={beta} · δ={delta:.2} · {routes} routes to the exit\n{phases}{warnings}",
         size = size_label(map.size),
         seed = map.seed,
-        ms = map.elapsed_ms,
+        ms = map.timings.generation,
+        metrics_ms = map.timings.metrics,
+        mesh_ms = map.timings.mesh,
         draws = map.draws,
         rooms = m.rooms,
         edges = m.edges,

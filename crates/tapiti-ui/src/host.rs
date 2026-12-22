@@ -18,6 +18,29 @@ use tapiti_render::{
     floor_ldtk, floor_png, floor_svg, floor_tiled_tmj,
 };
 
+/// Where the wait for a map went, in ms: the floor is only shown once all three are done.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Timings {
+    /// Every draw with its validation.
+    pub generation: f64,
+    pub metrics: f64,
+    pub mesh: f64,
+}
+
+impl Timings {
+    #[must_use]
+    pub fn total(self) -> f64 {
+        self.generation + self.metrics + self.mesh
+    }
+}
+
+/// Runs `work` and returns its result with the milliseconds it took.
+pub fn timed<T>(work: impl FnOnce() -> T) -> (T, f64) {
+    let start = tapiti_core::clock::now_ms();
+    let out = work();
+    (out, tapiti_core::clock::now_ms() - start)
+}
+
 /// Result of a single floor or multi-floor campaign generation.
 #[derive(Clone, Debug)]
 pub struct GeneratedPayload {
@@ -27,7 +50,7 @@ pub struct GeneratedPayload {
     pub metrics: Metrics,
     pub violations: Vec<String>,
     pub draws: u32,
-    pub elapsed_ms: f64,
+    pub timings: Timings,
     pub size: Size,
     pub seed: u32,
     pub phases: String,
@@ -273,13 +296,6 @@ fn export_campaign_zip(
 }
 
 /// Asynchronous events delivered from the host (background thread or Web Worker) to the UI.
-#[cfg_attr(
-    not(target_family = "wasm"),
-    expect(
-        clippy::large_enum_variant,
-        reason = "GeneratedPayload is delivered once per generation completion"
-    )
-)]
 #[derive(Debug)]
 pub enum HostEvent {
     Progress {
@@ -288,7 +304,7 @@ pub enum HostEvent {
     },
     Generated {
         work_id: u64,
-        result: Result<GeneratedPayload, String>,
+        result: Result<Box<GeneratedPayload>, String>,
     },
     Cancelled {
         work_id: u64,

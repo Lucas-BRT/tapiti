@@ -4,6 +4,11 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ## [Unreleased]
 
+### Performance
+
+- Large floors appear in about a second: a 64×64 floor used to wait for minutes on the metrics after it was drawn. λ₂ is now computed alone on the sparse room graph, and the proximity pairs skip almost every full scan. Seeds draw the same floors.
+- The status line and the analysis panel show the time of the metrics and of the 3D mesh, not only of the generation, and the desktop app can cancel between them.
+
 ### Fixed
 
 - `install.sh --verify` with a GitHub CLI older than 2.49 (no `gh attestation`) now says that it needs 2.49 or newer, before installing anything, instead of reporting that the provenance could not be verified.

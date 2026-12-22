@@ -253,8 +253,11 @@ impl WorkbenchState {
                             .as_ref()
                             .map_or_else(String::new, |c| format!(" · {} floors", c.floors.len()));
                         self.status = format!(
-                            "Floor generated in {ms:.1} ms · {draws} attempt(s){floor_note}.",
-                            ms = map.elapsed_ms,
+                            "Floor ready in {total:.0} ms (generation {generation:.0} · metrics {metrics:.0} · 3D mesh {mesh:.0}) · {draws} attempt(s){floor_note}.",
+                            total = map.timings.total(),
+                            generation = map.timings.generation,
+                            metrics = map.timings.metrics,
+                            mesh = map.timings.mesh,
                             draws = map.draws
                         );
                         self.history.record_seed(map.seed);
@@ -263,7 +266,7 @@ impl WorkbenchState {
                         if self.camera_3d.initialized_for_revision == 0 {
                             self.camera_3d.fit_mesh(&map.mesh, self.mesh_revision);
                         }
-                        self.generated = Some(map);
+                        self.generated = Some(*map);
                     }
                     Err(error) => {
                         self.status = format!("Generation failed: {error}");

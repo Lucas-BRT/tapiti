@@ -19,6 +19,8 @@ struct Answer<'a> {
     metrics: metrics::Metrics,
     /// Milliseconds the generation took inside the module (when the host gave a clock), for the page's panel.
     ms: f64,
+    /// Milliseconds the metrics took after that.
+    metrics_ms: f64,
 }
 
 #[derive(Serialize)]
@@ -112,7 +114,7 @@ pub fn preset_params(slug: &str, size: u32) -> Result<String, JsError> {
     serde_json::to_string(&p).map_err(|e| JsError::new(&e.to_string()))
 }
 
-/// A valid stage for `seed` and the Λ in `params_json`, as JSON: `{ floor, violations, draws, metrics, ms }`.
+/// A valid stage for `seed` and the Λ in `params_json`, as JSON: `{ floor, violations, draws, metrics, ms, metrics_ms }`.
 ///
 /// # Errors
 ///
@@ -122,14 +124,17 @@ pub fn stage_json(seed: u32, params_json: &str) -> Result<String, JsError> {
     let p = parse_params(params_json)?;
     let t0 = clock::now_ms();
     let s = stage::stage(seed, &p, 8);
-    let ms = clock::now_ms() - t0;
+    let t1 = clock::now_ms();
     let m = metrics::metrics_of(&s.d);
+    let metrics_ms = clock::now_ms() - t1;
+    let ms = t1 - t0;
     serde_json::to_string(&Answer {
         floor: &s.d,
         violations: &s.violations,
         draws: s.draws,
         metrics: m,
         ms,
+        metrics_ms,
     })
     .map_err(|e| JsError::new(&e.to_string()))
 }

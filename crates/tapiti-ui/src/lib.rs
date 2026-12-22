@@ -16,8 +16,8 @@ pub mod view3d;
 pub mod zip_store;
 
 pub use host::{
-    BenchmarkKind, ExplorerCard, ExportKind, GeneratedPayload, HostEvent, WorkbenchHost,
-    export_bytes,
+    BenchmarkKind, ExplorerCard, ExportKind, GeneratedPayload, HostEvent, Timings, WorkbenchHost,
+    export_bytes, timed,
 };
 pub use permalink::PermalinkState;
 pub use view::WorkbenchView;

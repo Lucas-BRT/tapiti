@@ -244,11 +244,6 @@ fn cli() -> Command {
                         .long("attempts")
                         .default_value("8")
                         .help("Draws before giving up on a valid floor (the app uses 8)"),
-                )
-                .arg(
-                    Arg::new("skip-metrics")
-                        .long("skip-metrics")
-                        .action(ArgAction::SetTrue),
                 ),
         )
         .subcommand(
@@ -446,7 +441,6 @@ fn dispatch_profile(sub: &clap::ArgMatches) -> Result<(), CliError> {
         from: number("from")?,
         count: number("count")?,
         attempts: number("attempts")?,
-        skip_metrics: sub.get_flag("skip-metrics"),
     })
 }
 

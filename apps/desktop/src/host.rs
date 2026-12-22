@@ -2,20 +2,21 @@
 //! OS worker threads + Rayon parallelism, `rfd` file dialogs, and disk-persisted favorites.
 
 use std::path::PathBuf;
-use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tapiti_core::campaign::generate_campaign;
 use tapiti_core::cancel::Cancel;
-use tapiti_core::generate::GenerationEvent;
-use tapiti_core::metrics::metrics_of;
+use tapiti_core::generate::{Floor, GenerationEvent};
+use tapiti_core::metrics::{Metrics, metrics_of};
 use tapiti_core::par;
 use tapiti_core::params::{Params, Size, params_of_size};
 use tapiti_core::stage;
-use tapiti_mesh::{MeshOptions, build_floor_mesh};
+use tapiti_mesh::{FloorMesh, MeshOptions, build_floor_mesh};
 use tapiti_ui::history::FavoriteEntry;
 use tapiti_ui::{
-    BenchmarkKind, ExplorerCard, GeneratedPayload, HostEvent, PermalinkState, WorkbenchHost,
+    BenchmarkKind, ExplorerCard, GeneratedPayload, HostEvent, PermalinkState, Timings,
+    WorkbenchHost, timed,
 };
 
 const PROGRESS_FRAME: Duration = Duration::from_millis(33);
@@ -101,7 +102,7 @@ impl WorkbenchHost for DesktopHost {
                 ExplorerCard {
                     seed,
                     valid: s.violations.is_empty(),
-                    floor: std::sync::Arc::new(s.d),
+                    floor: Arc::new(s.d),
                     metrics,
                 }
             });
@@ -199,26 +200,45 @@ impl WorkbenchHost for DesktopHost {
     }
 }
 
+/// What the app needs besides the floor itself; `None` when the work was cancelled meanwhile.
+fn measure_and_mesh(
+    floor: &Floor,
+    generation: f64,
+    cancel: &Cancel,
+) -> Option<(Metrics, Arc<FloorMesh>, Timings)> {
+    let (metrics, metrics_ms) = timed(|| metrics_of(floor));
+    if cancel.is_cancelled() {
+        return None;
+    }
+    let (mesh, mesh_ms) = timed(|| build_floor_mesh(floor, &MeshOptions::default()));
+    if cancel.is_cancelled() {
+        return None;
+    }
+    let timings = Timings {
+        generation,
+        metrics: metrics_ms,
+        mesh: mesh_ms,
+    };
+    Some((metrics, Arc::new(mesh), timings))
+}
+
 fn generate_map(
     size: Size,
     seed: u32,
     params: &Params,
     cancel: &Cancel,
     mut progress: impl FnMut(GenerationEvent),
-) -> Option<Result<GeneratedPayload, String>> {
+) -> Option<Result<Box<GeneratedPayload>, String>> {
     if let Err(err) = params.validate() {
         return Some(Err(err.to_string()));
     }
-    let started = Instant::now();
     if params.campaign.floors > 1 {
-        let campaign = generate_campaign(seed, params, STAGE_ATTEMPTS);
+        let (campaign, generation) = timed(|| generate_campaign(seed, params, STAGE_ATTEMPTS));
         if cancel.is_cancelled() {
             return None;
         }
-        let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
         let first = campaign.floors.first()?.clone();
-        let metrics = metrics_of(&first);
-        let mesh = std::sync::Arc::new(build_floor_mesh(&first, &MeshOptions::default()));
+        let (metrics, mesh, timings) = measure_and_mesh(&first, generation, cancel)?;
         let phases = first
             .phases
             .iter()
@@ -226,26 +246,26 @@ fn generate_map(
             .collect::<Vec<_>>()
             .join(" · ");
         let violations = campaign.violations.clone();
-        return Some(Ok(GeneratedPayload {
-            floor: std::sync::Arc::new(first),
+        return Some(Ok(Box::new(GeneratedPayload {
+            floor: Arc::new(first),
             mesh,
-            campaign: Some(std::sync::Arc::new(campaign)),
+            campaign: Some(Arc::new(campaign)),
             metrics,
             size,
             seed,
             phases,
             violations,
             draws: 1,
-            elapsed_ms,
-        }));
+            timings,
+        })));
     }
-    let st = stage::stage_cancellable(seed, params, STAGE_ATTEMPTS, cancel, &mut progress)?;
+    let (st, generation) =
+        timed(|| stage::stage_cancellable(seed, params, STAGE_ATTEMPTS, cancel, &mut progress));
+    let st = st?;
     if cancel.is_cancelled() {
         return None;
     }
-    let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
-    let metrics = metrics_of(&st.d);
-    let mesh = std::sync::Arc::new(build_floor_mesh(&st.d, &MeshOptions::default()));
+    let (metrics, mesh, timings) = measure_and_mesh(&st.d, generation, cancel)?;
     let chosen_seed = st.d.seed;
     let phases =
         st.d.phases
@@ -253,8 +273,8 @@ fn generate_map(
             .map(|(name, ms)| format!("{name} {ms:.1} ms"))
             .collect::<Vec<_>>()
             .join(" · ");
-    Some(Ok(GeneratedPayload {
-        floor: std::sync::Arc::new(st.d),
+    Some(Ok(Box::new(GeneratedPayload {
+        floor: Arc::new(st.d),
         mesh,
         campaign: None,
         metrics,
@@ -263,8 +283,8 @@ fn generate_map(
         phases,
         violations: st.violations,
         draws: st.draws,
-        elapsed_ms,
-    }))
+        timings,
+    })))
 }
 
 fn run_benchmark(size: Size, kind: BenchmarkKind) -> String {

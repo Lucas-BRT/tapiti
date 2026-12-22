@@ -19,8 +19,6 @@ pub(crate) struct ProfileArgs {
     pub from: u32,
     pub count: u32,
     pub attempts: u32,
-    /// Leaves out the metrics, which dominate on very large floors.
-    pub skip_metrics: bool,
 }
 
 #[derive(Serialize)]
@@ -52,7 +50,7 @@ struct Run {
     candidates: usize,
     draws: Vec<Draw>,
     after: Vec<Step>,
-    /// What the app reports as the generation time.
+    /// Every draw with its validation.
     stage_ms: f64,
     /// What the user waits for.
     total_ms: f64,
@@ -119,11 +117,9 @@ fn profile_one(seed: u32, p: &Params, args: &ProfileArgs) -> Run {
     timed("mesh", &mut after, || {
         std::hint::black_box(build_floor_mesh(&floor, &MeshOptions::default()));
     });
-    if !args.skip_metrics {
-        timed("metrics", &mut after, || {
-            std::hint::black_box(metrics_of(&floor));
-        });
-    }
+    timed("metrics", &mut after, || {
+        std::hint::black_box(metrics_of(&floor));
+    });
     Run {
         cols: p.cols,
         rows: p.rows,
