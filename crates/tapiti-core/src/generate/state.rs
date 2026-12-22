@@ -11,6 +11,10 @@ use super::{
     segs_cross, shape_within, sub, trim_ends,
 };
 
+/// Rooms from which the proximity pairs are worth splitting over the threads.
+const MIN_PARALLEL_ROOMS: usize = 128;
+const RECENT_BLOCKERS: usize = 4;
+
 #[cfg(feature = "diagnostic-profile")]
 #[derive(Default)]
 pub(super) struct TreeDiagnostics {
@@ -108,39 +112,47 @@ impl Gen<'_> {
         if kind == Proximity::Delaunay {
             return delaunay_pairs(&self.rooms);
         }
-        let mut out = Vec::new();
         let d2 = |a: V, b: V| (a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2);
+        let center = |i: usize| self.rooms[i].center;
         let n = self.rooms.len();
-        for i in 0..n {
+        let blocks = |i: usize, j: usize, k: usize, dij: f64| {
+            if k == i || k == j {
+                return false;
+            }
+            let (ci, cj, ck) = (center(i), center(j), center(k));
+            if kind == Proximity::Rng {
+                d2(ci, ck).max(d2(cj, ck)) < dij
+            } else {
+                d2(ck, mul(add(ci, cj), 0.5)) < dij / 4.0
+            }
+        };
+        let ids: Vec<usize> = (0..n).collect();
+        pflat_min(&ids, MIN_PARALLEL_ROOMS, |&i| {
+            let mut out = Vec::new();
+            // A pair is out as soon as any room blocks it, so the order of the search does not matter. Neighbouring pairs tend to be
+            // blocked by the same rooms: trying the last blockers first spares almost every full scan.
+            let mut recent = [i; RECENT_BLOCKERS];
+            let mut oldest = 0;
             for j in (i + 1)..n {
-                let (ci, cj) = (self.rooms[i].center, self.rooms[j].center);
-                let dij = d2(ci, cj);
-                let ok = if kind == Proximity::Near {
-                    dij <= near * near
-                } else {
-                    let mut valid = true;
-                    for (k, other) in self.rooms.iter().enumerate() {
-                        if !valid {
-                            break;
-                        }
-                        if k == i || k == j {
-                            continue;
-                        }
-                        let ck = other.center;
-                        valid = if kind == Proximity::Rng {
-                            !(d2(ci, ck).max(d2(cj, ck)) < dij)
-                        } else {
-                            !(d2(ck, mul(add(ci, cj), 0.5)) < dij / 4.0)
-                        };
+                let dij = d2(center(i), center(j));
+                if kind == Proximity::Near {
+                    if dij <= near * near {
+                        out.push([i, j]);
                     }
-                    valid
-                };
-                if ok {
+                    continue;
+                }
+                if recent.iter().any(|&k| blocks(i, j, k, dij)) {
+                    continue;
+                }
+                if let Some(k) = (0..n).find(|&k| blocks(i, j, k, dij)) {
+                    recent[oldest] = k;
+                    oldest = (oldest + 1) % RECENT_BLOCKERS;
+                } else {
                     out.push([i, j]);
                 }
             }
-        }
-        out
+            out
+        })
     }
 
     /// Candidates for every pair in `pairs` not seen yet, worked out together: each depends only on the rooms, so they split over the threads.
