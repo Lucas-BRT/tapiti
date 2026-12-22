@@ -91,7 +91,8 @@ jobs:
       - if: steps.nextest.outputs.cache-hit != 'true'
         run: cargo install cargo-nextest --version 0.9.143 --locked
       - run: cargo clippy --locked -p tapiti-desktop --all-targets -- -D warnings
-      - run: cargo nextest run --locked -p tapiti-desktop --profile ci --cargo-profile release
+      # The app's tests live in the shared UI crate.
+      - run: cargo nextest run --locked -p tapiti-desktop -p tapiti-ui --profile ci --cargo-profile release
 
   # Topcoat's own formatter and the translation check (no unused or missing message).
   site:
