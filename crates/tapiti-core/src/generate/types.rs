@@ -1,9 +1,12 @@
 //! Doors, rooms, edges, candidates and the finished `Floor`.
 
-use super::*;
+use super::{Bounded, Bounds, Params, Serialize, Shape, ShapeClass, V};
+pub use crate::constraints::{Rect, Role};
+use crate::progression::Progression;
+use serde::Deserialize;
 
 /// A door (§3): where on the room's outline a corridor meets it and the direction (0..7, ×45°) it leaves in.
-#[derive(Clone, Copy, Debug, Serialize)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct Port {
     pub room: usize,
     pub p: V,
@@ -12,23 +15,7 @@ pub struct Port {
     pub embed: f64,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Role {
-    Entrance,
-    Exit,
-    Plain,
-}
-
-#[derive(Clone, Copy, Debug, Serialize)]
-pub struct Rect {
-    pub x0: f64,
-    pub y0: f64,
-    pub x1: f64,
-    pub y1: f64,
-}
-
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Room {
     pub id: usize,
     pub cls: ShapeClass,
@@ -45,20 +32,11 @@ pub struct Room {
     pub leaf: bool,
     pub alive: bool,
     pub role: Role,
-    /// The level of a stacked floor the room is on; left out of the JSON for level 0.
-    #[serde(skip_serializing_if = "is_level_zero")]
-    pub level: usize,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pinned: bool,
 }
 
-fn is_level_zero(level: &usize) -> bool {
-    *level == 0
-}
-
-fn is_false(b: &bool) -> bool {
-    !*b
-}
-
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Node {
     Room { room: usize },
@@ -66,7 +44,7 @@ pub enum Node {
 }
 
 /// A branch of a corridor between two nodes of H (§5.1): a room or a junction at each end.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Edge {
     pub id: usize,
@@ -74,16 +52,13 @@ pub struct Edge {
     pub v: usize,
     pub pts: Vec<V>,
     pub ends: [Option<Port>; 2],
-    /// A stair between two levels of a stacked floor, not a corridor: it has no doors and no geometry of its own.
-    #[serde(skip_serializing_if = "is_false")]
-    pub stair: bool,
     /// Collision geometry is kept in Rust for generation/validation but is not
     /// needed by the viewer's map representation.
     #[serde(skip)]
     pub region: Vec<Bounded>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RouteType {
     I,
     L,
@@ -91,7 +66,7 @@ pub enum RouteType {
     W,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Candidate {
     pub a: usize,
     pub b: usize,
@@ -106,7 +81,7 @@ pub struct Candidate {
 
 /// The compact candidate geometry sent to the viewer. Search-only ports,
 /// weights and collision regions are released after generation.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CandidateView {
     pub a: usize,
     pub b: usize,
@@ -115,7 +90,7 @@ pub struct CandidateView {
     pub kind: RouteType,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Floor {
     pub params: Params,
@@ -138,37 +113,11 @@ pub struct Floor {
     pub pairs: Vec<[usize; 2]>,
     pub dropped: Vec<V>,
     pub log: Vec<String>,
-    /// What the environment layers computed; absent while none ran.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub environment: Option<crate::environment::Environment>,
-    /// How a stacked floor is made of its levels; absent with one level.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub stack: Option<StackInfo>,
-    /// Milliseconds each phase of the generator took, in order (rooms, candidates, tree, β_max, cycles, leaf chambers).
+    /// Milliseconds each phase of the generator took, in order (rooms, candidates, tree, `β_max`, cycles, leaf chambers).
     pub phases: Vec<(String, f64)>,
-}
-
-/// Where each level of a stacked floor starts in the ids of the whole, and the anchors of its own.
-#[derive(Clone, Debug, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LevelInfo {
-    pub room_offset: usize,
-    pub rooms: usize,
-    pub node_offset: usize,
-    pub nodes: usize,
-    pub edge_offset: usize,
-    pub edges: usize,
-    /// The level's own entrance and exit (room ids of the whole), and its path between them (node ids of the whole).
-    pub entrance: Option<usize>,
-    pub exit: Option<usize>,
-    pub main_path: Vec<usize>,
-}
-
-/// A stacked floor: levels generated one by one in the same world, joined by stairs where rooms of consecutive levels overlap.
-#[derive(Clone, Debug, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct StackInfo {
-    pub levels: Vec<LevelInfo>,
+    /// Optional deterministic progression layer (zones, tags, lock-and-key pairs).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progression: Option<Progression>,
 }
 
 /// A lightweight event stream for drawing a floor while it is being built.
@@ -192,6 +141,7 @@ pub enum GenerationEvent {
 
 impl Floor {
     /// The entrance, or the first live room when the floor has none: where reading the floor from one room starts.
+    #[must_use]
     pub fn origin(&self) -> usize {
         self.entrance
             .or_else(|| self.rooms.iter().find(|r| r.alive).map(|r| r.id))

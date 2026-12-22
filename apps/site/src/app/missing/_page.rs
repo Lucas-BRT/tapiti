@@ -6,16 +6,16 @@ use topcoat::{
     view::{View, view},
 };
 
-use crate::app::{missing::not_found, t};
+use crate::app::{leaf::leaf_chamber, t};
 
 #[page(
     with(Metadata::new()
         .title(t!(missing_title))
         .robots(Robots::new().index(false).follow(false)))
 )]
-pub async fn page(cx: &Cx) -> Result<impl View> {
+pub(crate) async fn page(cx: &Cx) -> Result<impl View> {
     Ok(view! {
         (topcoat::router::StatusCode::NOT_FOUND)
-        not_found()
+        leaf_chamber(missing: true)
     })
 }

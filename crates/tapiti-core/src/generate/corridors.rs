@@ -1,22 +1,25 @@
 //! Corridors between two doors.
 
-use super::*;
+use super::{
+    Bounded, Params, Port, RouteType, V, add, corridor_region, cross, dir_of, dist, dot, len, mul,
+    sub, trim_ends, turn_of,
+};
 
-pub(super) fn turn_ok(a: i32, b: i32, pr: &Params) -> bool {
+pub(super) const fn turn_ok(a: i32, b: i32, pr: &Params) -> bool {
     let t = turn_of(a, b);
     t == 0 || t == 2 || (t == 1 && pr.m == 8)
 }
 
-/// The ways (§4.3) to join door a to door b with at most `maxBends` bends: I, L and Z, each a polyline from p_a to p_b.
+/// The ways (§4.3) to join door a to door b with at most `maxBends` bends: I, L and Z, each a polyline from `p_a` to `p_b`.
 pub(super) fn emit_route(
-    pts: Vec<V>,
+    pts: &[V],
     kind: RouteType,
     pr: &Params,
     visit: &mut impl FnMut(Vec<V>, RouteType),
 ) {
-    let bends = pts.len().saturating_sub(2) as i32;
+    let bends = i32::try_from(pts.len().saturating_sub(2)).unwrap_or(i32::MAX);
     if bends <= pr.max_bends {
-        visit(pts.clone(), kind);
+        visit(pts.to_vec(), kind);
     }
     // A rectangular dogleg adds four legal 90° bends to a long straight
     // section. Exact corridor validation later rejects detours that hit rooms
@@ -60,7 +63,7 @@ pub(super) fn for_each_route(
     let d = sub(pb.p, pa.p);
     // I: facing each other and on one line.
     if in_k == pa.k && cross(d, ua).abs() < 1e-6 * len(d) && dot(d, ua) >= 2.0 * pr.exit {
-        emit_route(vec![pa.p, pb.p], RouteType::I, pr, &mut visit);
+        emit_route(&[pa.p, pb.p], RouteType::I, pr, &mut visit);
     }
     if pr.max_bends < 1 {
         return;
@@ -73,7 +76,7 @@ pub(super) fn for_each_route(
         let s = cross(d, ua) / den;
         if t >= pr.exit && s >= pr.exit {
             emit_route(
-                vec![pa.p, add(pa.p, mul(ua, t)), pb.p],
+                &[pa.p, add(pa.p, mul(ua, t)), pb.p],
                 RouteType::L,
                 pr,
                 &mut visit,
@@ -118,7 +121,7 @@ pub(super) fn for_each_route(
             }
         }
         if let Some(pts) = route {
-            emit_route(pts, RouteType::Z, pr, &mut visit);
+            emit_route(&pts, RouteType::Z, pr, &mut visit);
         }
     }
 }
@@ -128,11 +131,11 @@ pub(super) fn region_of(pts: &[V], ends: &[Option<Port>; 2], pr: &Params) -> Vec
     let mut p = pts.to_vec();
     let n = p.len();
     let push = |p: &mut Vec<V>, i: usize, j: usize, port: &Option<Port>| {
-        if let Some(port) = port {
-            if port.embed > 0.0 {
-                let l = dist(p[j], p[i]);
-                p[i] = add(p[i], mul(sub(p[i], p[j]), port.embed / l));
-            }
+        if let Some(port) = port
+            && port.embed > 0.0
+        {
+            let l = dist(p[j], p[i]);
+            p[i] = add(p[i], mul(sub(p[i], p[j]), port.embed / l));
         }
     };
     push(&mut p, 0, 1, &ends[0]);
@@ -141,6 +144,7 @@ pub(super) fn region_of(pts: &[V], ends: &[Option<Port>; 2], pr: &Params) -> Vec
 }
 
 /// The same region with its room ends pulled back out of the rooms, to test it against them.
+#[must_use]
 pub fn outside_region(pts: &[V], ends: &[Option<Port>; 2], pr: &Params) -> Vec<Bounded> {
     corridor_region(
         &trim_ends(

@@ -1,6 +1,9 @@
 //! Doors (ports) on a room outline.
 
-use super::*;
+use super::{
+    Params, Port, Shape, TOUCH, V, add, band, cross, dir_of, dist, dot, mul, shape_within,
+    signed_area2, sub,
+};
 
 /// The exit band F(p, θ) of §3.2, starting `from` px out of the wall.
 pub(super) fn exit_band(p: V, k: i32, pr: &Params, from: f64) -> Shape {
@@ -12,6 +15,10 @@ pub(super) fn exit_band(p: V, k: i32, pr: &Params, from: f64) -> Shape {
 }
 
 /// Π(S) sampled (§3.1): the doors of every edge whose outward normal is in the alphabet, `portStep` apart inside [ι, |e| − ι], whose exit band clears the room.
+#[expect(
+    clippy::many_single_char_names,
+    reason = "polygon edge geometry variables (s, c, r, q, e, a, b, l, d, k, t, p)"
+)]
 pub(super) fn ports_of(room: usize, s: &Shape, pr: &Params) -> Vec<Port> {
     let mut out = Vec::new();
     let iota = pr.width / 2.0 + pr.clear;
@@ -73,6 +80,10 @@ pub(super) fn ports_of(room: usize, s: &Shape, pr: &Params) -> Vec<Port> {
                     continue;
                 }
                 let mut t = iota;
+                #[expect(
+                    clippy::while_float,
+                    reason = "exact step accumulation preserves deterministic port sampling"
+                )]
                 while t <= l - iota + 1e-9 {
                     let p = add(a, mul(d, t));
                     if !shape_within(&exit_band(p, k, pr, 0.5), s, TOUCH) {
@@ -80,7 +91,7 @@ pub(super) fn ports_of(room: usize, s: &Shape, pr: &Params) -> Vec<Port> {
                             room,
                             p,
                             k,
-                            edge: e as i32,
+                            edge: i32::try_from(e).unwrap_or(-1),
                             embed: 0.0,
                         });
                     }
@@ -94,13 +105,17 @@ pub(super) fn ports_of(room: usize, s: &Shape, pr: &Params) -> Vec<Port> {
 
 /// The door of `port`'s room on the same edge, slid to where the line through `at` along direction `k` crosses that edge (doors are
 /// continuous, §3.1): what makes a straight corridor exact. None when the crossing falls outside the edge's admissible interval.
+#[expect(
+    clippy::many_single_char_names,
+    reason = "line-edge intersection variables (s, k, a, b, l, d, u, t, q)"
+)]
 pub(super) fn slide(port: &Port, s: &Shape, at: V, k: i32, pr: &Params) -> Option<Port> {
     let Shape::Poly { pts } = s else { return None };
-    if port.edge < 0 {
+    let Ok(edge_idx) = usize::try_from(port.edge) else {
         return None;
-    }
-    let a = pts[port.edge as usize];
-    let b = pts[(port.edge as usize + 1) % pts.len()];
+    };
+    let a = pts[edge_idx];
+    let b = pts[(edge_idx + 1) % pts.len()];
     let l = dist(a, b);
     let d = [(b[0] - a[0]) / l, (b[1] - a[1]) / l];
     let u = dir_of(k);

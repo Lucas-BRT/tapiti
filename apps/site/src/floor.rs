@@ -1,24 +1,21 @@
-//! Floors drawn by the generator itself and inlined in pages as SVG: the specimens of the landing page. Every figure is a real stage of
-//! `tapiti-core` (the first valid seed from 1 for its parameters), so a page never shows a floor the generator cannot make.
+//! Floors drawn by the generator itself and inlined in pages as SVG.
 
 use std::sync::OnceLock;
+use std::time::Instant;
 use tapiti_core::{
-    generate::Floor,
-    metrics::{Metrics, metrics_of},
-    params::{Layout, Params, Size, TopologyProfile, params_of_size, rich_of_size},
+    generate::{Floor, Node, generate},
+    params::{Size, rich_of_size},
     stage::stage,
+    validate::validate,
 };
-use tapiti_render::{
-    Style, View, floor_svg_view,
-    view::{self, Channel},
-};
+use tapiti_render::{Style, floor_svg, view_box};
 use topcoat::{
     context::Cx,
     view::{NodeViewParts, PartsWriter},
 };
 
 /// Markup produced by this repository's own code (generator output, repository docs), never from request data, so it is rendered unescaped.
-pub struct TrustedHtml(pub String);
+pub(crate) struct TrustedHtml(pub(crate) String);
 
 impl NodeViewParts for TrustedHtml {
     fn into_view_parts(self, _cx: &Cx, parts: &mut PartsWriter<'_>) {
@@ -26,356 +23,144 @@ impl NodeViewParts for TrustedHtml {
     }
 }
 
-/// The floor of the page header: the medium size with every option on, first draw valid, a main path of ten rooms through all five shapes,
-/// one junction and a leaf chamber.
-pub const HERO_SEED: u32 = 279;
-const HERO_SIZE: Size = Size::Medium;
+/// The floor the landing page walks along: the medium size with every option on, first draw valid, a main path of ten rooms through all five shapes, one
+/// junction and a leaf chamber. The scene of phase 5 builds the same floor in the browser from the same seed.
+pub(crate) const WALK_SEED: u32 = 279;
+pub(crate) const WALK_SIZE: Size = Size::Medium;
+/// Its position among the sizes (1 to 4), as the wasm module takes it.
+pub(crate) const WALK_SIZE_INDEX: usize = 2;
+/// Sections of the landing page, one room each.
+pub(crate) const STATIONS: usize = 7;
+/// Shapes figure: the medium size with every shape weighted equally, so all five appear.
+pub(crate) const SHAPES_SEED: u32 = 16;
+/// Validator figure: a medium first draw that the validator rejects (the exit ends up too close to the entrance).
+pub(crate) const REJECTED_SEED: u32 = 17;
 
-/// How many seeds a figure may skip to find a floor that passes every check.
-const SEARCH: u32 = 400;
-
-/// Rulers numbered in grid cells along the top and left edges of the plan, and a faint grid of the cells, written into the SVG so the
-/// page needs no script: the cells are the unit the desktop app and the lab count in.
-/// IN and OUT chips at the corner of the entrance and of the exit, so they are told apart by more than the colour of an outline (the
-/// desktop app and the lab draw the same chips).
-fn with_badges(mut svg: String, floor: &Floor) -> String {
-    use std::fmt::Write;
-    use tapiti_core::generate::Role;
-    let mut chips = String::from("<g class=\"badges\" aria-hidden=\"true\">");
-    for room in floor.rooms.iter().filter(|r| r.alive) {
-        let (class, text, w) = match room.role {
-            Role::Entrance => ("in", "IN", 54.0),
-            Role::Exit => ("out", "OUT", 74.0),
-            Role::Plain => continue,
-        };
-        let (x, y) = (room.bounds.lo[0] + 10.0, room.bounds.lo[1] + 10.0);
-        let _ = write!(
-            chips,
-            "<g class=\"{class}\"><rect x=\"{x}\" y=\"{y}\" width=\"{w}\" height=\"36\"/><text x=\"{}\" y=\"{}\" text-anchor=\"middle\">{text}</text></g>",
-            x + w / 2.0,
-            y + 26.0
-        );
-    }
-    chips.push_str("</g>");
-    if let Some(close) = svg.rfind("</svg>") {
-        svg.insert_str(close, &chips);
-    }
-    svg
-}
-
-fn with_rulers(mut svg: String, floor: &Floor) -> String {
-    use std::fmt::Write;
-    let (xs, ys) = (&floor.grid_x, &floor.grid_y);
-    if xs.len() < 2 || ys.len() < 2 {
-        return svg;
-    }
-    let (x0, x1) = (xs[0], xs[xs.len() - 1]);
-    let (y0, y1) = (ys[0], ys[ys.len() - 1]);
-    let mut grid = String::from("<g class=\"cellgrid\" aria-hidden=\"true\">");
-    let mut rule = String::from("<g class=\"rule\" aria-hidden=\"true\">");
-    for (i, x) in xs.iter().enumerate() {
-        let _ = write!(
-            grid,
-            "<line x1=\"{x}\" y1=\"{y0}\" x2=\"{x}\" y2=\"{y1}\"/>"
-        );
-        let _ = write!(
-            rule,
-            "<line x1=\"{x}\" y1=\"{}\" x2=\"{x}\" y2=\"{}\"/>",
-            y0 - 30.0,
-            y0 - 6.0
-        );
-        if i + 1 < xs.len() {
-            let _ = write!(
-                rule,
-                "<text x=\"{}\" y=\"{}\">{i}</text>",
-                x + 10.0,
-                y0 - 12.0
-            );
-        }
-    }
-    for (j, y) in ys.iter().enumerate() {
-        let _ = write!(
-            grid,
-            "<line x1=\"{x0}\" y1=\"{y}\" x2=\"{x1}\" y2=\"{y}\"/>"
-        );
-        let _ = write!(
-            rule,
-            "<line x1=\"{}\" y1=\"{y}\" x2=\"{}\" y2=\"{y}\"/>",
-            x0 - 30.0,
-            x0 - 6.0
-        );
-        if j + 1 < ys.len() {
-            let _ = write!(
-                rule,
-                "<text x=\"{}\" y=\"{}\" text-anchor=\"end\">{j}</text>",
-                x0 - 12.0,
-                y + 26.0
-            );
-        }
-    }
-    grid.push_str("</g>");
-    rule.push_str("</g>");
-    // The grid goes under the floor (right after the opening tag), the rulers over it (before the closing tag).
-    if let Some(open_end) = svg.find('>') {
-        svg.insert_str(open_end + 1, &grid);
-    }
-    if let Some(close) = svg.rfind("</svg>") {
-        svg.insert_str(close, &rule);
-    }
-    svg
-}
-
-/// One row of the readout beside the hero: a label, a value and, when the value is a share of a whole, that share from 0 to 1.
-pub struct ReadRow {
-    pub label: &'static str,
-    pub value: String,
-    pub share: Option<f32>,
-}
-
-/// The measures of a floor, as the desktop app and the lab read them (`tapiti_render::readout`): the same words everywhere.
-pub fn readout(m: &Metrics) -> Vec<ReadRow> {
-    tapiti_render::readout::rows(m)
-        .into_iter()
-        .map(|row| ReadRow {
-            label: row.label,
-            value: row.value,
-            share: row.share,
-        })
-        .collect()
-}
-
-/// The groups of the parameter tree, with how many settings each holds, from the same schema the apps are built from.
-pub fn tree_groups() -> Vec<(String, String, usize)> {
-    tapiti_schema::groups()
-        .iter()
-        .map(|g| {
-            (
-                g.id.to_string(),
-                g.title.as_str().to_string(),
-                g.fields.len(),
-            )
-        })
-        .collect()
-}
-
-/// One drawn floor and what a caption may say about it.
-pub struct Figure {
-    pub svg: TrustedHtml,
-    pub seed: u32,
-    pub rooms: usize,
-    pub valid: bool,
-    pub metrics: Metrics,
-    /// For a layer: its name and the range of its values, as text.
-    pub range: Option<Range>,
-}
-
-pub struct Range {
-    pub label: &'static str,
-    pub low: String,
-    pub high: String,
-    /// The colour ramp as a CSS gradient.
-    pub gradient: String,
-}
-
-/// The first valid stage for `params` from `from` on (or the last one tried).
-fn first_valid(params: &Params, from: u32) -> (u32, Floor, bool) {
-    let mut last = None;
-    for seed in from..from + SEARCH {
-        let staged = stage(seed, params, 8);
-        let ok = staged.violations.is_empty();
-        last = Some((seed, staged.d, ok));
-        if ok {
-            break;
-        }
-    }
-    last.expect("SEARCH is not zero")
-}
-
-fn figure(
-    params: &Params,
-    from: u32,
-    label: String,
-    channel: Option<Channel>,
-    hero: bool,
-) -> Figure {
-    // The hero keeps its seed (it is not searched for) and its plan carries rulers numbered in cells.
-    let (seed, floor) = if hero {
-        (from, stage(from, params, 8).d)
-    } else {
-        let (seed, floor, _) = first_valid(params, from);
-        (seed, floor)
-    };
-    let valid = tapiti_core::validate::validate(&floor).is_empty();
-    let metrics = metrics_of(&floor);
-    let svg = floor_svg_view(
-        &floor,
+fn svg(floor: &Floor, label: String) -> TrustedHtml {
+    TrustedHtml(floor_svg(
+        floor,
         &Style {
             label: Some(label),
             ..Style::default()
         },
-        &View {
-            level: None,
-            channel,
-        },
-    );
-    let svg = if hero {
-        with_badges(with_rulers(svg, &floor), &floor)
-    } else {
-        svg
-    };
-    let range = channel.and_then(|c| {
-        view::scale(&floor, c).map(|(low, high)| Range {
-            label: c.label(),
-            low: view::format_value(c, low),
-            high: view::format_value(c, high),
-            gradient: {
-                let stops: Vec<String> = [0.0, 0.5, 1.0]
-                    .iter()
-                    .map(|&t| {
-                        let [r, g, b] = view::color(c, t);
-                        format!("rgb({r} {g} {b})")
-                    })
-                    .collect();
-                format!("linear-gradient(90deg, {})", stops.join(", "))
-            },
+    ))
+}
+
+/// The floor of the walk (a validated stage, as the browser's wasm module returns it for the same seed).
+pub(crate) fn walk() -> &'static Floor {
+    static FLOOR: OnceLock<Floor> = OnceLock::new();
+    FLOOR.get_or_init(|| stage(WALK_SEED, &rich_of_size(WALK_SIZE), 8).d)
+}
+
+pub(crate) fn walk_svg(label: String) -> TrustedHtml {
+    svg(walk(), label)
+}
+
+/// A room of the walk where the page stops, with where it sits on the SVG (world units and percentages of the view box).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Station {
+    pub(crate) room: usize,
+    pub(crate) x: f64,
+    pub(crate) y: f64,
+    pub(crate) left_pct: f64,
+    pub(crate) top_pct: f64,
+}
+
+/// The rooms along the main path, from the entrance to the exit.
+pub(crate) fn path_rooms(floor: &Floor) -> Vec<usize> {
+    floor
+        .main_path
+        .iter()
+        .filter_map(|&node| match floor.nodes.get(node) {
+            Some(Node::Room { room }) => Some(*room),
+            _ => None,
         })
+        .collect()
+}
+
+/// Seven rooms spread over the main path: room `round(i * (K - 1) / 6)` of its `K` rooms.
+#[expect(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "main path length and station indices are small non-negative counts"
+)]
+pub(crate) fn stations() -> [Station; STATIONS] {
+    let floor = walk();
+    let path = path_rooms(floor);
+    let [vx, vy, vw, vh] = view_box(floor, &Style::default());
+    let last = (path.len() - 1) as f64;
+    std::array::from_fn(|i| {
+        let room = path[(i as f64 * last / (STATIONS - 1) as f64).round() as usize];
+        let [x, y] = floor.rooms[room].center;
+        Station {
+            room,
+            x,
+            y,
+            left_pct: (x - vx) / vw * 100.0,
+            top_pct: (y - vy) / vh * 100.0,
+        }
+    })
+}
+
+pub(crate) fn shapes(label: String) -> TrustedHtml {
+    static FLOOR: OnceLock<Floor> = OnceLock::new();
+    let floor = FLOOR.get_or_init(|| {
+        let mut params = rich_of_size(Size::Medium);
+        params.weights.rect = 1.0;
+        params.weights.disc = 1.0;
+        params.weights.oct = 1.0;
+        params.weights.l = 1.0;
+        params.weights.star = 1.0;
+        params.m = 8;
+        stage(SHAPES_SEED, &params, 8).d
     });
-    Figure {
-        svg: TrustedHtml(svg),
-        seed,
-        rooms: metrics.rooms + metrics.leaf_chambers,
-        valid,
-        metrics,
-        range,
-    }
+    svg(floor, label)
 }
 
-/// The three layouts, the eight intents and the five layers, drawn once.
-pub struct Gallery {
-    pub hero: Figure,
-    pub layouts: Vec<(Layout, Figure)>,
-    pub intents: Vec<(TopologyProfile, &'static str, Figure)>,
-    pub layers: Vec<(Channel, Figure)>,
+/// The rejected first draw and what the validator said about it.
+pub(crate) fn rejected(label: String) -> (TrustedHtml, Vec<String>) {
+    static FLOOR: OnceLock<(Floor, Vec<String>)> = OnceLock::new();
+    let (floor, violations) = FLOOR.get_or_init(|| {
+        let floor = generate(REJECTED_SEED, &rich_of_size(Size::Medium));
+        let violations = validate(&floor);
+        (floor, violations)
+    });
+    (svg(floor, label), violations.clone())
 }
 
-/// The names the apps give the intents (`tapiti-schema` holds the labels of the forms).
-///
-/// These four change the floor that comes out (they plan their own rooms or ask for a second way to the exit), so the page draws them.
-pub const SHAPING: [(TopologyProfile, &str); 4] = [
-    (TopologyProfile::RedundantExit, "Redundant exit"),
-    (TopologyProfile::SpineWithDetours, "Spine with detours"),
-    (TopologyProfile::Ring, "Ring"),
-    (TopologyProfile::HubAndWings, "Hub and wings"),
-];
-
-/// These four keep the layout as it is and require a property of the result, which the validator checks: drawn, they would show the
-/// same floor, so the page lists them.
-pub const CHECKED: [(TopologyProfile, &str); 4] = [
-    (TopologyProfile::Classic, "Classic"),
-    (TopologyProfile::Backbone, "Backbone"),
-    (TopologyProfile::Hub, "Hub"),
-    (TopologyProfile::LongLoop, "Long loop"),
-];
-
-pub const LAYOUTS: [(Layout, &str); 3] = [
-    (Layout::Grid, "Grid"),
-    (Layout::Growth, "Growth"),
-    (Layout::Bsp, "Binary partition"),
-];
-
-fn layer_params() -> Params {
-    let mut p = params_of_size(Size::Medium);
-    p.entrance = true;
-    p.exit_room = true;
-    let env = &mut p.environment;
-    env.height.enabled = true;
-    env.water.enabled = true;
-    env.climate.enabled = true;
-    env.climate.season = 1.0;
-    env.light.enabled = true;
-    env.light.torches = 3;
-    env.light.time = 0.0;
-    p
+/// Numbers measured on this machine when the server starts, so the landing page never quotes a figure the code did not produce.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Speed {
+    /// Median time to dig a validated medium floor, in milliseconds.
+    pub(crate) median_ms: u32,
+    pub(crate) valid: usize,
+    pub(crate) total: usize,
 }
 
-pub fn intent_params(profile: TopologyProfile) -> Params {
-    let mut p = params_of_size(Size::Medium);
-    // Growth places rooms freely, so what differs between the intents is how they connect, not where a grid put the rooms.
-    p.layout = Layout::Growth;
-    p.apply_intent(profile);
-    p
-}
-
-pub fn layout_params(layout: Layout) -> Params {
-    let mut p = params_of_size(Size::Medium);
-    p.layout = layout;
-    p
-}
-
-pub fn gallery() -> &'static Gallery {
-    static GALLERY: OnceLock<Gallery> = OnceLock::new();
-    GALLERY.get_or_init(|| {
-        let label = |what: &str, seed: u32| format!("A generated floor: {what}, seed {seed}.");
-        Gallery {
-            hero: figure(
-                &rich_of_size(HERO_SIZE),
-                HERO_SEED,
-                label("medium size, every option on", HERO_SEED),
-                None,
-                true,
-            ),
-            layouts: LAYOUTS
-                .iter()
-                .map(|&(layout, name)| {
-                    // One seed for the three, so the page shows what the layout changes.
-                    (
-                        layout,
-                        figure(
-                            &layout_params(layout),
-                            HERO_SEED,
-                            label(&format!("{name} layout"), HERO_SEED),
-                            None,
-                            false,
-                        ),
-                    )
-                })
-                .collect(),
-            intents: SHAPING
-                .iter()
-                .map(|&(profile, name)| {
-                    (
-                        profile,
-                        name,
-                        figure(
-                            &intent_params(profile),
-                            1,
-                            label(&format!("{name} intent"), 1),
-                            None,
-                            false,
-                        ),
-                    )
-                })
-                .collect(),
-            layers: [
-                Channel::Height,
-                Channel::Water,
-                Channel::Temperature,
-                Channel::Light,
-            ]
-            .into_iter()
-            .map(|channel| {
-                (
-                    channel,
-                    figure(
-                        &layer_params(),
-                        1,
-                        label(channel.label(), 1),
-                        Some(channel),
-                        false,
-                    ),
-                )
-            })
-            .collect(),
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "median generation duration in ms is positive and clamped to >= 1"
+)]
+pub(crate) fn speed() -> Speed {
+    static SPEED: OnceLock<Speed> = OnceLock::new();
+    *SPEED.get_or_init(|| {
+        const TOTAL: u32 = 60;
+        let params = rich_of_size(Size::Medium);
+        let mut times = Vec::with_capacity(TOTAL as usize);
+        let mut valid = 0;
+        for seed in 1..=TOTAL {
+            let started = Instant::now();
+            let staged = stage(seed, &params, 8);
+            times.push(started.elapsed().as_secs_f64() * 1000.0);
+            valid += usize::from(staged.violations.is_empty());
+        }
+        times.sort_by(f64::total_cmp);
+        Speed {
+            median_ms: times[times.len() / 2].round().max(1.0) as u32,
+            valid,
+            total: TOTAL as usize,
         }
     })
 }
@@ -385,88 +170,45 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_specimen_passes_every_check() {
-        let g = gallery();
-        assert!(g.hero.valid);
-        for (layout, f) in &g.layouts {
-            assert!(f.valid, "{layout:?} seed {}", f.seed);
-        }
-        for (profile, _, f) in &g.intents {
-            assert!(intent_params(*profile).intent_error().is_none());
-            assert!(f.valid, "{profile:?} seed {}", f.seed);
-        }
-        for (channel, f) in &g.layers {
-            assert!(f.valid, "{channel:?} seed {}", f.seed);
-            assert!(f.range.is_some(), "{channel:?} has no layer");
-        }
-    }
-
-    #[test]
-    fn the_hero_plan_has_rulers_numbered_in_cells() {
-        let g = gallery();
-        let svg = &g.hero.svg.0;
-        assert!(svg.contains("class=\"cellgrid\"") && svg.contains("class=\"rule\""));
-        // The medium grid is 6 columns by 5 rows: the numbers 0 to 5 and 0 to 4 are written, and no 6 on either ruler.
-        let rule = &svg[svg.find("class=\"rule\"").unwrap()..];
-        for n in 0..6 {
-            assert!(rule.contains(&format!(">{n}</text>")), "{n}");
-        }
-        assert!(!rule.contains(">6</text>"));
-        // The other plates have none.
-        assert!(!g.layouts[0].1.svg.0.contains("class=\"rule\""));
-    }
-
-    #[test]
-    fn the_hero_plan_has_in_and_out_chips() {
-        let g = gallery();
-        let svg = &g.hero.svg.0;
-        assert!(svg.contains("class=\"badges\""));
-        assert!(svg.contains(">IN</text>") && svg.contains(">OUT</text>"));
-        assert!(!g.layouts[0].1.svg.0.contains("class=\"badges\""));
-    }
-
-    #[test]
-    fn the_readout_holds_the_numbers_of_the_metrics() {
-        let g = gallery();
-        let m = &g.hero.metrics;
-        let rows = readout(m);
-        let get = |label: &str| rows.iter().find(|r| r.label == label).unwrap();
-        assert_eq!(
-            get("rooms").value,
-            format!("{}+{}", m.rooms, m.leaf_chambers)
-        );
-        assert_eq!(get("loops β").value, format!("{} / {}", m.beta, m.beta_max));
-        assert_eq!(get("single-door rooms").value, m.leaves.to_string());
-        assert_eq!(
-            get("steps to exit").value,
-            format!("{:.0}", m.hops_to_exit.unwrap())
-        );
+    fn the_validator_really_rejects_the_figure_floor() {
+        let (_, violations) = rejected(String::new());
         assert!(
-            rows.iter()
-                .all(|r| r.share.is_none_or(|s| (0.0..=1.0).contains(&s)))
-        );
-        assert!(get("rooms").share.is_none() && get("corridors").share.is_none());
-    }
-
-    #[test]
-    fn the_tree_lists_every_group_of_the_schema() {
-        let groups = tree_groups();
-        assert_eq!(groups.len(), tapiti_schema::groups().len());
-        assert!(
-            groups
-                .iter()
-                .all(|(id, title, n)| !id.is_empty() && !title.is_empty() && *n > 0)
+            violations.iter().any(|v| v.starts_with("V5")),
+            "{violations:?}"
         );
     }
 
     #[test]
-    fn the_intent_lists_cover_every_intent() {
-        let mut all: Vec<_> = SHAPING.iter().chain(&CHECKED).map(|(p, _)| *p).collect();
-        all.sort_by_key(|p| format!("{p:?}"));
-        all.dedup();
-        assert_eq!(all.len(), 8);
-        for (profile, _) in CHECKED {
-            assert!(intent_params(profile).intent_error().is_none());
+    fn the_shapes_figure_shows_all_five_shapes() {
+        let svg = shapes(String::new()).0;
+        for class in ["c-rect", "c-disc", "c-oct", "c-L", "c-star"] {
+            assert!(svg.contains(class), "{class}");
+        }
+    }
+
+    #[test]
+    fn the_walk_floor_has_seven_stations() {
+        let floor = walk();
+        assert!(validate(floor).is_empty(), "{:?}", validate(floor));
+        let path = path_rooms(floor);
+        assert!(path.len() >= STATIONS, "{}", path.len());
+        let stations = stations();
+        assert_eq!(stations[0].room, path[0]);
+        assert_eq!(stations[STATIONS - 1].room, *path.last().unwrap());
+        assert!(stations.windows(2).all(|pair| pair[0].room != pair[1].room));
+        // Entrance first, exit last, and every shape on the way.
+        let shapes: std::collections::HashSet<&str> = stations
+            .iter()
+            .map(|s| floor.rooms[s.room].cls.name())
+            .collect();
+        assert_eq!(shapes.len(), 5, "{shapes:?}");
+    }
+
+    #[test]
+    fn stations_are_inside_the_viewbox() {
+        for station in stations() {
+            assert!((0.0..=100.0).contains(&station.left_pct), "{station:?}");
+            assert!((0.0..=100.0).contains(&station.top_pct), "{station:?}");
         }
     }
 }

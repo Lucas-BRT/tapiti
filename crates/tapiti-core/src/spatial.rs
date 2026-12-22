@@ -35,6 +35,10 @@ impl SpatialHash {
         }
     }
 
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "world coordinates divided by positive cell size fit in i64"
+    )]
     fn range(&self, lo: V, hi: V, margin: f64) -> Option<(i64, i64, i64, i64)> {
         if lo.iter().chain(hi.iter()).any(|v| !v.is_finite()) || !margin.is_finite() {
             return None;
@@ -48,7 +52,7 @@ impl SpatialHash {
         Some((x0, x1, y0, y1))
     }
 
-    fn cell_count(range: (i64, i64, i64, i64)) -> Option<i128> {
+    const fn cell_count(range: (i64, i64, i64, i64)) -> Option<i128> {
         let (x0, x1, y0, y1) = range;
         let nx = (x1 as i128) - (x0 as i128) + 1;
         let ny = (y1 as i128) - (y0 as i128) + 1;
@@ -59,6 +63,11 @@ impl SpatialHash {
         }
     }
 
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "grid dimensions are bounded to <= 1<<20 cells and indices are non-negative"
+    )]
     pub(crate) fn insert(&mut self, id: usize, lo: V, hi: V) {
         self.all.push(id);
         self.max_id = self.max_id.max(id);
@@ -84,6 +93,12 @@ impl SpatialHash {
     }
 
     /// Makes the dense grid cover the cells x0..=x1, y0..=y1; false when that would take too many cells (the item goes in `wide`).
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_possible_wrap,
+        reason = "total cell count is bounded to <= 1<<20 and grid offsets are non-negative"
+    )]
     fn grow(&mut self, x0: i64, x1: i64, y0: i64, y1: i64) -> bool {
         let empty = self.buckets.is_empty();
         let (nx0, ny0) = if empty {
@@ -138,6 +153,11 @@ impl SpatialHash {
     }
 
     /// Ids whose cells meet any of the boxes (grown by `margin`), ascending and unique.
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "query coordinates are clamped within [x0..x0+nx) and [y0..y0+ny)"
+    )]
     fn query_parts(&self, parts: impl Iterator<Item = (V, V)>, margin: f64) -> Vec<usize> {
         // With small ids the ids are marked in a bitset on the stack and read back in order: no list of duplicates, no sort.
         let small = self.max_id < 1024;

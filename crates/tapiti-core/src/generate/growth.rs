@@ -1,9 +1,22 @@
 //! Growth layout: rooms grown one from another.
 
-use super::*;
+use super::{
+    Bx, CLASSES, Candidate, Gen, GenerationEvent, GrowthStart, Mulberry, Node, Port, Rand, Rect,
+    Role, Room, Shape, ShapeClass, SpatialHash, area_of, candidates_for_indexed, centroid, dir_of,
+    dist, fit, ports_of, region_shape_within, report_progress, shape_bounds, shape_within,
+};
 
 /// A grown layout: from a first room, each room spawns 1..=`branch` children off its doors down to generation `depth`,
 /// every child placed in free space and joined by a corridor on the spot, until `target` rooms stand. Replaces the grid rooms and the tree phase.
+#[expect(
+    clippy::too_many_lines,
+    clippy::many_single_char_names,
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::manual_midpoint,
+    reason = "growth loop manages tightly coupled island/pool state with deterministic arithmetic"
+)]
 pub(super) fn grow_rooms(
     g: &mut Gen<'_>,
     world: Bx,
@@ -12,44 +25,6 @@ pub(super) fn grow_rooms(
     progress: &mut Option<&mut dyn FnMut(GenerationEvent)>,
 ) -> Vec<usize> {
     let p = g.p;
-    let mut plan = matches!(
-        p.topology.profile,
-        TopologyProfile::SpineWithDetours | TopologyProfile::HubAndWings
-    )
-    .then(|| spine::SpinePlan::new(p));
-    let is_ring = p.topology.profile == TopologyProfile::Ring;
-    let unit_boxes = is_ring || plan.is_some();
-    // Zones joined by single corridors: each grows inside its strip, from a room of generation 0, and the next starts through a
-    // short corridor. The style of a zone (its shape class) is applied by `fit_room` wherever it is, bottleneck or not.
-    let bottle = p.bottleneck_on();
-    let regions: Vec<Bx> = if bottle {
-        (0..p.zone_count())
-            .map(|k| {
-                let z = p.zone_strip(k);
-                Bx {
-                    x0: z[0],
-                    y0: z[1],
-                    x1: z[2],
-                    y1: z[3],
-                }
-            })
-            .collect()
-    } else {
-        Vec::new()
-    };
-    let target = plan
-        .as_ref()
-        .map_or(target, |plan| target.max(plan.minimum_rooms()));
-    let target = if is_ring {
-        target.max(p.ring_rooms())
-    } else {
-        target
-    };
-    let target = if bottle {
-        target.max(3 * p.zone_count())
-    } else {
-        target
-    };
     let (cw, ch) = (p.cell_w.max(1.0), p.cell_h.max(1.0));
     let cell = cw.max(ch);
     g.room_grid = SpatialHash::new(cell);
@@ -63,32 +38,25 @@ pub(super) fn grow_rooms(
     };
     // A box the size of one of the grid's blocks, drawn at random (1x1 when the grid has none), so the rooms take as much room as the grid's.
     let pick_box = |rng: &mut Mulberry| -> (f64, f64, i32) {
-        let (kw, kh) = if sizes.is_empty() || unit_boxes {
+        let (kw, kh) = if sizes.is_empty() {
             (1, 1)
         } else {
             sizes[(rng.next() * sizes.len() as f64).floor() as usize % sizes.len()]
         };
         (
-            kw as f64 * cw - 2.0 * p.gap,
-            kh as f64 * ch - 2.0 * p.gap,
+            f64::from(kw) * cw - 2.0 * p.gap,
+            f64::from(kh) * ch - 2.0 * p.gap,
             kw * kh,
         )
     };
     let fit_room = |g: &mut Gen<'_>, bx: Bx, cells: i32| -> Option<(ShapeClass, Shape)> {
-        let ws: Vec<f64> = CLASSES
-            .iter()
-            .map(|c| {
-                weight_of(*c, cells)
-                    * zones::factor(p, [(bx.x0 + bx.x1) / 2.0, (bx.y0 + bx.y1) / 2.0], *c)
-            })
-            .collect();
+        let ws: Vec<f64> = CLASSES.iter().map(|c| weight_of(*c, cells)).collect();
         let mut c = CLASSES[g.pick_class(&ws)];
-        let shape = match fit(c, bx, &mut g.rng, p, cells) {
-            Some(s) => s,
-            None => {
-                c = ShapeClass::Rect;
-                fit(ShapeClass::Rect, bx, &mut g.rng, p, cells)?
-            }
+        let shape = if let Some(s) = fit(c, bx, &mut g.rng, p, cells) {
+            s
+        } else {
+            c = ShapeClass::Rect;
+            fit(ShapeClass::Rect, bx, &mut g.rng, p, cells)?
         };
         Some((c, shape))
     };
@@ -112,113 +80,64 @@ pub(super) fn grow_rooms(
             leaf: false,
             alive: true,
             role: Role::Plain,
-            level: 0,
+            pinned: false,
         }
     };
 
-    if p.layout == Layout::Bsp {
-        bsp::build(g, world, target, &fit_room, &make_room, progress);
-        // With zone bottlenecks the zone of a room is its clump, which keeps the cycles inside it.
-        return g
-            .rooms
-            .iter()
-            .map(|r| {
-                if p.bottleneck_on() {
-                    p.zone_of(r.center)
-                } else {
-                    0
-                }
-            })
-            .collect();
-    }
-    // The first room, in the middle of the world or against the border `growth.start` names (a `gap` in from it).
-    // The hub of hub-and-wings is a hall two cells wide, the one big room of the floor.
-    let (w0, h0, cells0) = if p.topology.profile == TopologyProfile::HubAndWings {
-        (2.0 * cw - 2.0 * p.gap, ch - 2.0 * p.gap, 2)
+    // If user-pinned rooms were seeded, anchor growth from them; otherwise place the first room
+    // in the middle of the world or against the border `growth.start` names (a `gap` in from it).
+    if g.rooms.is_empty() {
+        let (w0, h0, cells0) = pick_box(&mut g.rng);
+        let (mut mx, mut my) = ((world.x0 + world.x1) / 2.0, (world.y0 + world.y1) / 2.0);
+        match p.growth.start {
+            GrowthStart::Center => {}
+            GrowthStart::North => my = world.y0 + p.gap + h0 / 2.0,
+            GrowthStart::South => my = world.y1 - p.gap - h0 / 2.0,
+            GrowthStart::West => mx = world.x0 + p.gap + w0 / 2.0,
+            GrowthStart::East => mx = world.x1 - p.gap - w0 / 2.0,
+        }
+        let bx0 = Bx {
+            x0: mx - w0 / 2.0,
+            y0: my - h0 / 2.0,
+            x1: mx + w0 / 2.0,
+            y1: my + h0 / 2.0,
+        };
+        let Some((c0, s0)) = fit_room(g, bx0, cells0) else {
+            return Vec::new();
+        };
+        let r0 = make_room(0, c0, s0, &bx0);
+        g.room_grid.insert_bounds(0, r0.bounds.lo, r0.bounds.hi);
+        report_progress(progress, || GenerationEvent::RoomAdded(r0.shape.clone()));
+        g.rooms.push(r0);
+        g.nodes.push(Node::Room { room: 0 });
+        g.node_of_room.push(0);
     } else {
-        pick_box(&mut g.rng)
-    };
-    let (mut mx, mut my) = ((world.x0 + world.x1) / 2.0, (world.y0 + world.y1) / 2.0);
-    match p.growth.start {
-        GrowthStart::Center => {}
-        GrowthStart::North => my = world.y0 + p.gap + h0 / 2.0,
-        GrowthStart::South => my = world.y1 - p.gap - h0 / 2.0,
-        GrowthStart::West => mx = world.x0 + p.gap + w0 / 2.0,
-        GrowthStart::East => mx = world.x1 - p.gap - w0 / 2.0,
+        for r in &g.rooms {
+            g.room_grid.insert_bounds(r.id, r.bounds.lo, r.bounds.hi);
+        }
     }
-    if bottle {
-        mx = (regions[0].x0 + regions[0].x1) / 2.0;
-        my = (regions[0].y0 + regions[0].y1) / 2.0;
-    }
-    let bx0 = Bx {
-        x0: mx - w0 / 2.0,
-        y0: my - h0 / 2.0,
-        x1: mx + w0 / 2.0,
-        y1: my + h0 / 2.0,
-    };
-    let Some((c0, s0)) = fit_room(g, bx0, cells0) else {
-        return Vec::new();
-    };
-    let r0 = make_room(0, c0, s0, &bx0);
-    g.room_grid.insert_bounds(0, r0.bounds.lo, r0.bounds.hi);
-    report_progress(progress, || GenerationEvent::RoomAdded(r0.shape.clone()));
-    g.rooms.push(r0);
-    g.nodes.push(Node::Room { room: 0 });
-    g.node_of_room.push(0);
-    if plan.is_some() {
-        g.spine.push(0);
-    }
-    let mut depth = vec![0i32];
+    let initial_rooms = g.rooms.len();
+    let mut depth = vec![0i32; initial_rooms];
     // Failed rounds of each parent: it leaves the pool after three, not after one.
-    let mut strikes = vec![0u8];
-    let mut island_of = vec![0usize];
+    let mut strikes = vec![0u8; initial_rooms];
+    let mut island_of = vec![0usize; initial_rooms];
     // Rooms within 2.5 cells of each room: the local density the clump bias works on.
     let near_radius = 2.5 * cell;
-    let mut near: Vec<f64> = vec![0.0];
-    let mut open: Vec<usize> = vec![0];
+    let mut near: Vec<f64> = vec![0.0; initial_rooms];
+    let mut open: Vec<usize> = (0..initial_rooms).collect();
     let max_depth = p.growth.depth.max(1);
     let branch = p.growth.branch.max(1);
-    if is_ring {
-        if !ring::build(g, world, &fit_room, &make_room, progress) {
-            return island_of;
-        }
-        g.exit_room = g.ring[g.ring.len() / 2];
-        let count = g.ring.len();
-        for k in 1..count {
-            let id = g.ring[k];
-            depth.push(k.min(count - k) as i32);
-            strikes.push(0);
-            island_of.push(0);
-            let centre = g.rooms[id].center;
-            let mut around = 0.0;
-            for (room, slot) in g.rooms.iter().zip(near.iter_mut()).take(id) {
-                if dist(room.center, centre) <= near_radius {
-                    *slot += 1.0;
-                    around += 1.0;
-                }
-            }
-            near.push(around);
-        }
-        open = (0..count)
-            .map(|k| g.ring[k])
-            .filter(|&i| depth[i] < max_depth && g.rooms[i].ports.iter().any(|q| g.port_free(q)))
-            .collect();
-    }
-    let mut budget = target.saturating_mul(60).max(200);
+    let mut budget = target.saturating_mul(90).max(240);
     // Diagnostics only (they never touch the RNG): why proposals were refused and why the loop ended.
     // [out of the world, no shape fits, crowded, on a corridor, outside the clump radius, no corridor to the parent]
     let mut refused = [0u32; 6];
     let mut evicted = 0u32;
     let mut stop = "target";
-    // When the pool empties short of the target, rooms that still have a free door come back (twice at most), in any clump.
+    // When the pool empties short of the target, rooms that still have a free door come back (four times at most), in any clump.
     let (mut refills, mut refilling) = (0, false);
     // Islands: the rooms are split into clumps; each clump grows on its own and a long bridge corridor starts the next one.
-    let mut islands = if bottle {
-        regions.len()
-    } else {
-        p.growth.islands.max(1) as usize
-    };
-    let (mut island_idx, mut island_size) = (0usize, 1usize);
+    let mut islands = p.growth.islands.max(1) as usize;
+    let (mut island_idx, mut island_size) = (0usize, initial_rooms);
     let mut quota = (target / islands).max(1);
     let (mut need_bridge, mut bridge_tries) = (false, 0);
     // A clump stays within a radius of its first room that fits its share of the rooms.
@@ -227,15 +146,13 @@ pub(super) fn grow_rooms(
     let mut radius = island_radius(quota);
 
     while g.rooms.len() < target && budget > 0 && !g.stopped() {
-        if !need_bridge && open.is_empty() && island_idx + 1 >= islands && refills < 2 {
+        if !need_bridge && open.is_empty() && island_idx + 1 >= islands && refills < 4 {
             refills += 1;
             refilling = true;
-            strikes.iter_mut().for_each(|x| *x = 0);
+            strikes.fill(0);
             open = (0..g.rooms.len())
                 .filter(|&i| {
-                    (!bottle || island_of[i] == island_idx)
-                        && depth[i] < max_depth
-                        && g.rooms[i].ports.iter().any(|q| g.port_free(q))
+                    depth[i] < max_depth && g.rooms[i].ports.iter().any(|q| g.port_free(q))
                 })
                 .collect();
         }
@@ -248,19 +165,7 @@ pub(super) fn grow_rooms(
                 break;
             }
         }
-        let planning = plan.as_ref().is_some_and(|plan| !plan.finished(g));
-        let (parent, k, children, bridge) = if planning {
-            let Some(parent) = plan.as_mut().unwrap().parent(g, &open) else {
-                stop = "intent-blocked";
-                break;
-            };
-            (
-                parent,
-                open.iter().position(|r| *r == parent).unwrap(),
-                1,
-                false,
-            )
-        } else if need_bridge {
+        let (parent, k, children, bridge) = if need_bridge {
             bridge_tries += 1;
             if bridge_tries > 60 {
                 // No room for another clump: keep growing the last one.
@@ -270,7 +175,6 @@ pub(super) fn grow_rooms(
             }
             // Any room with a free door may start a bridge.
             let any: Vec<usize> = (0..g.rooms.len())
-                .filter(|&i| !bottle || island_of[i] == island_idx)
                 .filter(|&i| g.rooms[i].ports.iter().any(|q| g.port_free(q)))
                 .collect();
             if any.is_empty() {
@@ -287,15 +191,7 @@ pub(super) fn grow_rooms(
             // The parent is drawn with weight e^(cluster·density): preferential attachment, so crowded spots keep growing.
             let ws: Vec<f64> = open
                 .iter()
-                .map(|&i| {
-                    if (plan.is_some() && g.reserved_rooms.contains(&i))
-                        || ((plan.is_some() || is_ring) && g.locked_full(i))
-                    {
-                        0.0
-                    } else {
-                        (p.growth.cluster * near[i]).clamp(-30.0, 30.0).det_exp()
-                    }
-                })
+                .map(|&i| (p.growth.cluster * near[i]).clamp(-30.0, 30.0).exp())
                 .collect();
             let Some(k) = g.weighted(&ws) else {
                 stop = "weighted-none";
@@ -304,7 +200,7 @@ pub(super) fn grow_rooms(
             (
                 open[k],
                 k,
-                1 + (g.rng.next() * branch as f64).floor() as usize,
+                1 + (g.rng.next() * f64::from(branch)).floor() as usize,
                 false,
             )
         };
@@ -314,7 +210,7 @@ pub(super) fn grow_rooms(
                 break;
             }
             let mut placed = false;
-            for _attempt in 0..if planning { 24 } else { 8 } {
+            for _attempt in 0..8 {
                 budget = budget.saturating_sub(1);
                 let free: Vec<Port> = g.rooms[parent]
                     .ports
@@ -350,120 +246,123 @@ pub(super) fn grow_rooms(
                     continue;
                 }
                 let mut proposals: Vec<(Room, f64)> = Vec::new();
-                for _ in 0..8 {
+                for _ in 0..10 {
                     if proposals.len() >= 4 {
                         break;
                     }
                     let door = free[(g.rng.next() * free.len() as f64).floor() as usize];
                     let u = dir_of(door.k);
                     let (bw, bh, cells) = pick_box(&mut g.rng);
-                    let reach = if bridge && bottle {
-                        // The next district is the next strip: a short corridor reaches it.
-                        p.min_len + (0.3 + 0.7 * g.rng.next()) * cell
-                    } else if bridge {
+                    let base_reach = if bridge {
                         p.min_len + (3.0 + 3.0 * g.rng.next()) * cell
                     } else {
                         let r = p.min_len
-                            + p.growth.reach.max(0.0) * 0.6 * cell * -(1.0 - g.rng.next()).det_ln();
+                            + p.growth.reach.max(0.0) * 0.6 * cell * -(1.0 - g.rng.next()).ln();
                         r.min(3.0 * cell)
                     };
                     let half = (bw * u[0].abs() + bh * u[1].abs()) / 2.0;
                     let lateral = (g.rng.next() - 0.5) * 0.8;
-                    let (cx, cy) = (
-                        door.p[0] + u[0] * (reach + half) - u[1] * lateral * bw,
-                        door.p[1] + u[1] * (reach + half) + u[0] * lateral * bh,
-                    );
-                    let bx = Bx {
-                        x0: cx - bw / 2.0,
-                        y0: cy - bh / 2.0,
-                        x1: cx + bw / 2.0,
-                        y1: cy + bh / 2.0,
-                    };
-                    if bx.x0 < world.x0 || bx.y0 < world.y0 || bx.x1 > world.x1 || bx.y1 > world.y1
-                    {
-                        refused[0] += 1;
-                        continue;
-                    }
-                    let Some((c, shape)) = fit_room(g, bx, cells) else {
-                        refused[1] += 1;
-                        continue;
-                    };
-                    let room = make_room(g.rooms.len(), c, shape, &bx);
-                    let crowded = g
-                        .room_grid
-                        .query_bounds(room.bounds.lo, room.bounds.hi, 2.0 * p.gap)
-                        .into_iter()
-                        .any(|o| shape_within(&room.shape, &g.rooms[o].shape, 2.0 * p.gap));
-                    // σ from every corridor already built (V2): the corridor to the parent does not exist yet.
-                    let on_corridor = g
-                        .edge_index
-                        .query_bounds(room.bounds.lo, room.bounds.hi, p.clear)
-                        .into_iter()
-                        .any(|e| {
-                            e < g.edges.len()
-                                && region_shape_within(
-                                    &g.edges[e].region,
-                                    &room.shape,
-                                    room.bounds,
-                                    p.clear,
-                                )
-                        });
-                    let outside = if bottle {
-                        let strip = &regions[if bridge {
-                            island_idx + 1
-                        } else {
-                            island_of[parent]
-                        }];
-                        room.bounds.lo[0] < strip.x0
-                            || room.bounds.lo[1] < strip.y0
-                            || room.bounds.hi[0] > strip.x1
-                            || room.bounds.hi[1] > strip.y1
+                    let reach_steps = if bridge {
+                        [base_reach, base_reach, base_reach]
                     } else {
-                        !bridge
+                        [base_reach, (base_reach * 0.65).max(p.min_len), p.min_len]
+                    };
+                    let step_count = if bridge { 1 } else { 3 };
+                    for &reach in reach_steps.iter().take(step_count) {
+                        let (cx, cy) = (
+                            door.p[0] + u[0] * (reach + half) - u[1] * lateral * bw,
+                            door.p[1] + u[1] * (reach + half) + u[0] * lateral * bh,
+                        );
+                        let bx = Bx {
+                            x0: cx - bw / 2.0,
+                            y0: cy - bh / 2.0,
+                            x1: cx + bw / 2.0,
+                            y1: cy + bh / 2.0,
+                        };
+                        if bx.x0 < world.x0
+                            || bx.y0 < world.y0
+                            || bx.x1 > world.x1
+                            || bx.y1 > world.y1
+                        {
+                            refused[0] += 1;
+                            continue;
+                        }
+                        let Some((c, shape)) = fit_room(g, bx, cells) else {
+                            refused[1] += 1;
+                            continue;
+                        };
+                        if !p.constraints.forbidden_zones.is_empty()
+                            && p.constraints.shape_hits_forbidden(&shape, p.gap)
+                        {
+                            refused[2] += 1;
+                            continue;
+                        }
+                        let room = make_room(g.rooms.len(), c, shape, &bx);
+                        let crowded = g
+                            .room_grid
+                            .query_bounds(room.bounds.lo, room.bounds.hi, 2.0 * p.gap)
+                            .into_iter()
+                            .any(|o| shape_within(&room.shape, &g.rooms[o].shape, 2.0 * p.gap));
+                        // σ from every corridor already built (V2): the corridor to the parent does not exist yet.
+                        let on_corridor = g
+                            .edge_index
+                            .query_bounds(room.bounds.lo, room.bounds.hi, p.clear)
+                            .into_iter()
+                            .any(|e| {
+                                e < g.edges.len()
+                                    && region_shape_within(
+                                        &g.edges[e].region,
+                                        &room.shape,
+                                        room.bounds,
+                                        p.clear,
+                                    )
+                            });
+                        let outside = !bridge
                             && !refilling
                             && islands > 1
                             && island_idx + 1 < islands
-                            && dist(room.center, root_c) > radius
-                    };
-                    if crowded || on_corridor || outside || g.box_in_court(&bx) {
-                        refused[if crowded {
-                            2
-                        } else if on_corridor {
-                            3
-                        } else {
-                            4
-                        }] += 1;
-                        continue;
-                    }
-                    let here = g
-                        .room_grid
-                        .query_bounds(
-                            [room.center[0] - near_radius, room.center[1] - near_radius],
-                            [room.center[0] + near_radius, room.center[1] + near_radius],
-                            0.0,
-                        )
-                        .len() as f64;
-                    // A bridge goes where it likes; ordinary children follow the clump bias.
-                    let w = if bridge {
-                        // A bridge lands in open ground: weight grows with the distance to the nearest room.
-                        let nearest = g
+                            && dist(room.center, root_c) > radius;
+                        if crowded || on_corridor || outside {
+                            refused[if crowded {
+                                2
+                            } else if on_corridor {
+                                3
+                            } else {
+                                4
+                            }] += 1;
+                            continue;
+                        }
+                        let here = g
                             .room_grid
                             .query_bounds(
-                                [room.center[0] - 6.0 * cell, room.center[1] - 6.0 * cell],
-                                [room.center[0] + 6.0 * cell, room.center[1] + 6.0 * cell],
+                                [room.center[0] - near_radius, room.center[1] - near_radius],
+                                [room.center[0] + near_radius, room.center[1] + near_radius],
                                 0.0,
                             )
-                            .into_iter()
-                            .map(|o| dist(g.rooms[o].center, room.center))
-                            .fold(6.0 * cell, f64::min);
-                        (nearest / cell).det_exp()
-                    } else {
-                        (p.growth.cluster * here).clamp(-30.0, 30.0).det_exp()
-                    };
-                    proposals.push((room, w));
+                            .len() as f64;
+                        // A bridge goes where it likes; ordinary children follow the clump bias.
+                        let w = if bridge {
+                            // A bridge lands in open ground: weight grows with the distance to the nearest room.
+                            let nearest = g
+                                .room_grid
+                                .query_bounds(
+                                    [room.center[0] - 6.0 * cell, room.center[1] - 6.0 * cell],
+                                    [room.center[0] + 6.0 * cell, room.center[1] + 6.0 * cell],
+                                    0.0,
+                                )
+                                .into_iter()
+                                .map(|o| dist(g.rooms[o].center, room.center))
+                                .fold(6.0 * cell, f64::min);
+                            (nearest / cell).exp()
+                        } else {
+                            (p.growth.cluster * here).clamp(-30.0, 30.0).exp()
+                        };
+                        proposals.push((room, w));
+                        break;
+                    }
                 }
                 // The proposals are tried in weight order until one has a corridor to the parent.
-                let mut chosen: Option<(usize, Candidate, Option<Candidate>)> = None;
+                let mut chosen: Option<(usize, Candidate)> = None;
                 while !proposals.is_empty() {
                     let ws: Vec<f64> = proposals.iter().map(|(_, w)| *w).collect();
                     let Some(k) = g.weighted(&ws) else {
@@ -477,33 +376,16 @@ pub(super) fn grow_rooms(
                             .into_iter()
                             .filter(|c| g.fits_now(c))
                             .collect();
-                    let needs_return = plan
-                        .as_ref()
-                        .is_some_and(|plan| planning && plan.needs_return(g));
-                    let found: Vec<_> = found
-                        .into_iter()
-                        .filter_map(|c| {
-                            if needs_return {
-                                plan.as_ref()
-                                    .unwrap()
-                                    .return_link(g, &c)
-                                    .map(|back| (c, Some(back)))
-                            } else {
-                                Some((c, None))
-                            }
-                        })
-                        .collect();
-                    let ws: Vec<f64> = found.iter().map(|(c, _)| c.weight).collect();
+                    let ws: Vec<f64> = found.iter().map(|c| c.weight).collect();
                     let Some(k) = g.weighted(&ws) else {
                         g.rooms.pop();
                         refused[5] += 1;
                         continue;
                     };
-                    let (c, back) = found.into_iter().nth(k).unwrap();
-                    chosen = Some((id, c, back));
+                    chosen = found.into_iter().nth(k).map(|cand| (id, cand));
                     break;
                 }
-                let Some((id, c, back)) = chosen else {
+                let Some((id, c)) = chosen else {
                     continue;
                 };
                 g.room_grid
@@ -523,27 +405,7 @@ pub(super) fn grow_rooms(
                     id: edge,
                     pts: g.edges[edge].pts.clone(),
                 });
-                if let Some(back) = back {
-                    let edge = g.add_edge(
-                        g.node_of_room[back.a],
-                        g.node_of_room[back.b],
-                        back.pts,
-                        [Some(back.ports[0]), Some(back.ports[1])],
-                    );
-                    report_progress(progress, || GenerationEvent::EdgeUpdated {
-                        id: edge,
-                        pts: g.edges[edge].pts.clone(),
-                    });
-                }
-                if planning {
-                    plan.as_mut().unwrap().placed(g, id);
-                }
-                // A district starts afresh: the bridge room is generation 0 of its own.
-                depth.push(if bridge && bottle {
-                    0
-                } else {
-                    depth[parent] + 1
-                });
+                depth.push(depth[parent] + 1);
                 strikes.push(0);
                 island_of.push(if bridge { island_idx + 1 } else { island_idx });
                 let centre = g.rooms[id].center;
@@ -565,14 +427,11 @@ pub(super) fn grow_rooms(
                     root_c = g.rooms[id].center;
                     radius = island_radius(quota);
                     need_bridge = false;
-                    if depth[id] < max_depth {
-                        open.push(id);
-                    }
                 } else {
                     island_size += 1;
-                    if depth[id] < max_depth {
-                        open.push(id);
-                    }
+                }
+                if depth[id] < max_depth {
+                    open.push(id);
                 }
                 placed = true;
                 break;

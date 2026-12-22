@@ -1,6 +1,7 @@
 //! A millisecond clock that works natively and in the browser (where `std::time` has none): `performance.now()` through a tiny JS import.
 
 #[cfg(target_arch = "wasm32")]
+#[must_use]
 pub fn now_ms() -> f64 {
     js_now()
 }
@@ -14,10 +15,10 @@ extern "C" {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+#[must_use]
 pub fn now_ms() -> f64 {
     use std::time::{SystemTime, UNIX_EPOCH};
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs_f64() * 1000.0)
-        .unwrap_or(0.0)
+        .map_or(0.0, |d| d.as_secs_f64() * 1000.0)
 }

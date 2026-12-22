@@ -1,8 +1,49 @@
 //! §7.5.3 Add cycles and profile-specific topology features.
 
-use super::*;
+use super::{
+    Action, Gen, GenerationEvent, Layout, Opt, beta_now, dist, report_progress, room_hops,
+};
+
+fn log_cycle_shortfalls(
+    g: &mut Gen<'_>,
+    beta_target: i32,
+    need_routes: bool,
+    routes: usize,
+    solving_hub: bool,
+    need_loop: bool,
+) {
+    let topology_req = g.p.topology_requirements();
+    let b = beta_now(g);
+    if need_routes {
+        g.log.push(format!(
+            "topology profile: could not reach {} independent routes to the exit (λ = {routes})",
+            topology_req.min_exit_routes
+        ));
+    }
+    if solving_hub {
+        g.log.push(format!(
+            "topology profile: no valid junction can reach degree {}",
+            topology_req.min_hub_degree
+        ));
+    }
+    if need_loop {
+        g.log.push(format!(
+            "topology profile: no valid cycle of at least {} branches fits",
+            topology_req.min_cycle_length
+        ));
+    }
+    if b < beta_target {
+        g.log.push(format!(
+            "β* = {beta_target} not reached: nothing more fits (β = {b})"
+        ));
+    }
+}
 
 /// Adds corridors that close cycles until β reaches `beta_target` and the topology profile's requirements hold, or nothing more fits.
+#[expect(
+    clippy::many_single_char_names,
+    reason = "generator state (g), params (p), candidate (c), rooms (a, b)"
+)]
 pub(super) fn add_cycles(
     g: &mut Gen<'_>,
     anchors: Option<(usize, usize)>,
@@ -39,7 +80,7 @@ pub(super) fn add_cycles(
             break;
         }
         let mut opts = g.options();
-        if let (true, Some((start, exit))) = (p.layout.places_freely(), anchors) {
+        if let (Layout::Growth, Some((start, exit))) = (p.layout, anchors) {
             keep_exit_far(g, &mut opts, start, exit);
         }
         // Every cycle must keep at least `min_cycle_length` edges (the validator checks the girth), so once the profile asks for long
@@ -54,6 +95,7 @@ pub(super) fn add_cycles(
             _ => Vec::new(),
         };
         if need_routes || need_loop || long_only {
+            let adj = crate::topology::build_adjacency(g.nodes.len(), &g.edges);
             opts.retain(|opt| {
                 let Action::Add(ci) = opt.act else {
                     return false;
@@ -61,77 +103,58 @@ pub(super) fn add_cycles(
                 let c = &g.statics[ci];
                 let a = g.node_of_room[c.a];
                 let b = g.node_of_room[c.b];
-                let bypasses_a_bridge = !need_routes
-                    || crate::topology::shortest_path(g.nodes.len(), &g.edges, a, b)
-                        .is_some_and(|(_, path)| path.iter().any(|e| bridges.contains(e)));
-                let makes_long_cycle =
-                    crate::topology::shortest_path(g.nodes.len(), &g.edges, a, b)
-                        .is_some_and(|(_, path)| path.len() + 1 >= topology_req.min_cycle_length);
+                let Some((_, path)) = crate::topology::shortest_path_with_adj(&adj, a, b) else {
+                    return false;
+                };
+                let bypasses_a_bridge = !need_routes || path.iter().any(|e| bridges.contains(e));
+                let makes_long_cycle = path.len() + 1 >= topology_req.min_cycle_length;
                 bypasses_a_bridge && (!(need_loop || long_only) || makes_long_cycle)
             });
         }
         let solving_hub = need_hub && !need_routes && !need_loop;
         if solving_hub {
             opts.retain(|opt| matches!(opt.act, Action::Branch { .. } | Action::Cross { .. }));
-            let center = [cols as f64 * cell_w / 2.0, rows as f64 * cell_h / 2.0];
+            let center = [
+                f64::from(cols) * cell_w / 2.0,
+                f64::from(rows) * cell_h / 2.0,
+            ];
             let scale = cell_w.max(cell_h).max(1.0);
             for opt in &mut opts {
-                let h = match opt.act {
-                    Action::Branch { h, .. } | Action::Cross { h, .. } => h,
-                    _ => continue,
+                let (Action::Branch { h, .. } | Action::Cross { h, .. }) = opt.act else {
+                    continue;
                 };
-                opt.weight *= (-(dist(center, h) / scale)).det_exp();
+                opt.weight *= (-(dist(center, h) / scale)).exp();
             }
         }
         let ws: Vec<f64> = opts.iter().map(|o| o.weight).collect();
-        match g.weighted(&ws) {
-            Some(k) => {
-                let act = opts.swap_remove(k).act;
-                let changes = g.apply(act);
-                for edge in changes.edges.iter().copied() {
-                    report_progress(progress, || GenerationEvent::EdgeUpdated {
-                        id: edge,
-                        pts: g.edges[edge].pts.clone(),
-                    });
-                }
-                g.refresh_option_cache(&changes);
+        if let Some(k) = g.weighted(&ws) {
+            let act = opts.swap_remove(k).act;
+            let changes = g.apply(act);
+            for edge in changes.edges.iter().copied() {
+                report_progress(progress, || GenerationEvent::EdgeUpdated {
+                    id: edge,
+                    pts: g.edges[edge].pts.clone(),
+                });
             }
-            None => {
-                let b = beta_now(g);
-                if need_routes {
-                    g.log.push(format!("topology profile: could not reach {} independent routes to the exit (λ = {})", topology_req.min_exit_routes, routes));
-                }
-                if solving_hub {
-                    g.log.push(format!(
-                        "topology profile: no valid junction can reach degree {}",
-                        topology_req.min_hub_degree
-                    ));
-                }
-                if need_loop {
-                    g.log.push(format!(
-                        "topology profile: no valid cycle of at least {} branches fits",
-                        topology_req.min_cycle_length
-                    ));
-                }
-                if b < beta_target {
-                    g.log.push(format!(
-                        "β* = {} not reached: nothing more fits (β = {})",
-                        beta_target, b
-                    ));
-                }
-                break;
-            }
+            g.refresh_option_cache(&changes);
+        } else {
+            log_cycle_shortfalls(g, beta_target, need_routes, routes, solving_hub, need_loop);
+            break;
         }
     }
 }
 
 /// Drops the actions that would bring the exit closer to the entrance than `exitMinHops` (growth only: a grown tree is shallow, so
 /// the cycles shorten it more easily). An action that does not shorten the walk is kept.
+#[expect(
+    clippy::many_single_char_names,
+    reason = "graph vertices and distance tables (g, s, t, o, c, a, b, e, r, x)"
+)]
 fn keep_exit_far(g: &Gen<'_>, opts: &mut Vec<Opt>, start: usize, exit: usize) {
     let (s, t) = (g.node_of_room[start], g.node_of_room[exit]);
     let ds = room_hops(&g.nodes, &g.edges, s);
     let dt = room_hops(&g.nodes, &g.edges, t);
-    let floor = (g.p.exit_min_hops as f64).min(ds[t]);
+    let floor = f64::from(g.p.exit_min_hops).min(ds[t]);
     let arrive = |n: usize| f64::from(g.room_of_node(n).is_some());
     // The shortest walk entrance to exit that goes from node `r` to node `x` over a new link, in room hops.
     let via = |r: usize, x: usize, extra: f64| (ds[r] + extra + dt[x]).min(dt[r] + extra + ds[x]);

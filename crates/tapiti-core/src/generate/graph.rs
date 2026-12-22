@@ -1,8 +1,9 @@
 //! The graph H over rooms and junctions.
 
-use super::*;
+use super::{Edge, Node, VecDeque};
 
 /// Room-to-room hops from node `from` over H (a junction passes through without counting).
+#[must_use]
 pub fn room_hops(nodes: &[Node], edges: &[Edge], from: usize) -> Vec<f64> {
     let mut adj = vec![Vec::new(); nodes.len()];
     for e in edges {

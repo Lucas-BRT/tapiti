@@ -1,8 +1,34 @@
-//! The parameter vector Λ of the Tapiti model (§8): one generator, one Λ that a size preset or the user fills in. The JSON field names are camelCase,
-//! so a Λ copied from one frontend (desktop or web) loads in the other.
+//! The parameter vector Λ of the Tapiti model (§8).
+//!
+//! One generator, one Λ that a size preset or the user fills in. The JSON field names are
+//! camelCase so a Λ copied from one frontend (desktop or web) loads in the other.
 
+use crate::campaign::CampaignSpec;
+use crate::constraints::FloorConstraints;
+use crate::progression::ProgressionSpec;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use thiserror::Error;
+
+/// Error returned by [`Params::validate`] when a parameter falls outside its supported bounds.
+#[derive(Clone, Debug, PartialEq, Error)]
+pub enum ValidationError {
+    #[error("{field} must be between {min} and {max}.")]
+    FloatOutOfRange { field: String, min: f64, max: f64 },
+    #[error("{field} must be between {min} and {max}.")]
+    IntOutOfRange { field: String, min: i32, max: i32 },
+    #[error("{field} must be between 0 and {max}.")]
+    CountOutOfRange { field: String, max: usize },
+    #[error("{field} must be an integer.")]
+    NotAnInteger { field: String },
+    #[error("{field} must be {allowed}.")]
+    InvalidChoice {
+        field: &'static str,
+        allowed: &'static str,
+    },
+    #[error("{field}: {detail}.")]
+    InvalidConstraint { field: String, detail: &'static str },
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ShapeClass {
@@ -26,10 +52,18 @@ pub const CLASSES: [ShapeClass; 5] = [
 ];
 
 impl ShapeClass {
-    pub fn index(self) -> usize {
-        CLASSES.iter().position(|c| *c == self).unwrap()
+    #[must_use]
+    pub const fn index(self) -> usize {
+        match self {
+            Self::Rect => 0,
+            Self::Disc => 1,
+            Self::Oct => 2,
+            Self::L => 3,
+            Self::Star => 4,
+        }
     }
-    pub fn name(self) -> &'static str {
+    #[must_use]
+    pub const fn name(self) -> &'static str {
         ["rect", "disc", "oct", "L", "star"][self.index()]
     }
 }
@@ -45,7 +79,8 @@ pub struct ByClass {
 }
 
 impl ByClass {
-    pub fn get(&self, c: ShapeClass) -> f64 {
+    #[must_use]
+    pub const fn get(&self, c: ShapeClass) -> f64 {
         [self.rect, self.disc, self.oct, self.l, self.star][c.index()]
     }
     const fn new(rect: f64, disc: f64, oct: f64, l: f64, star: f64) -> Self {
@@ -64,22 +99,21 @@ impl ByClass {
 pub enum Proximity {
     Rng,
     Gabriel,
+    Delaunay,
     Near,
 }
 
-fn yes() -> bool {
+const fn yes() -> bool {
     true
 }
 
-/// How the rooms are laid out: one per grid block, grown one from another off a parent's door, or one per leaf of a binary
-/// partition of the world.
+/// How the rooms are laid out: one per grid block, or grown one from another off a parent's door.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Layout {
     #[default]
     Grid,
     Growth,
-    Bsp,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -91,158 +125,6 @@ pub enum TopologyProfile {
     Hub,
     RedundantExit,
     LongLoop,
-    SpineWithDetours,
-    Ring,
-    HubAndWings,
-}
-
-/// Stacked levels: the floor is made of `count` levels in the same world, each generated on its own, joined by `stairs` stairs between
-/// each two consecutive ones where rooms of the two overlap in plan. One level (the default) is the floor as it always was; the settings
-/// are then left out of the JSON.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub struct LevelsSpec {
-    pub count: usize,
-    pub stairs: usize,
-    /// The height between two levels, in the units of the floor.
-    pub storey: f64,
-}
-
-impl Default for LevelsSpec {
-    fn default() -> Self {
-        Self {
-            count: 1,
-            stairs: 1,
-            storey: 120.0,
-        }
-    }
-}
-
-impl LevelsSpec {
-    fn is_off(&self) -> bool {
-        *self == Self::default()
-    }
-}
-
-/// Zoning: the world cut into strips along its longer side, each with a shape class of its own, and optionally joined by single corridors.
-/// Fewer than two zones means no zoning; the settings are then left out of the JSON, so older files keep their shape.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub struct ZoneSpec {
-    pub count: usize,
-    /// Zones are joined by one corridor each, so removing it splits the floor. Needs the Growth layout.
-    pub bottleneck: bool,
-}
-
-impl ZoneSpec {
-    fn is_off(&self) -> bool {
-        *self == Self::default()
-    }
-}
-
-impl Layout {
-    /// Whether the layout places rooms in free space, joining them as it goes (Growth and the binary partition), not one per grid block.
-    pub fn places_freely(self) -> bool {
-        self != Self::Grid
-    }
-
-    /// Whether the layout can run the intent: the intents that plan their own rooms (the route, the ring, the hub) work inside Growth.
-    pub fn allows(self, profile: TopologyProfile) -> bool {
-        self == Self::Growth || !profile.needs_growth()
-    }
-
-    /// How the layout places rooms, in words for the apps.
-    pub fn guide(self) -> &'static str {
-        match self {
-            Self::Grid => "Rooms sit in a grid of blocks, one per block (some merged into large blocks, some left empty). A spanning tree joins them, then cycles are added.",
-            Self::Growth => "Rooms grow one from another off free doors, so positions are less aligned. The grid only sets the size of the world.",
-            Self::Bsp => "The world is cut into leaves of varied proportions with one room in each, joined sibling to sibling, like a planned building.",
-        }
-    }
-}
-
-impl TopologyProfile {
-    /// Whether the intent plans its own rooms inside the Growth layout, so no other layout can run it.
-    pub fn needs_growth(self) -> bool {
-        matches!(
-            self,
-            Self::SpineWithDetours | Self::Ring | Self::HubAndWings
-        )
-    }
-}
-
-/// What an intent builds, what it needs to work and what choosing it changes in Λ, in words for the apps. Kept beside
-/// `apply_intent` and `intent_error` so the text follows what they do.
-#[derive(Clone, Copy, Debug)]
-pub struct IntentGuide {
-    pub makes: &'static str,
-    pub needs: &'static str,
-    pub sets: &'static str,
-    pub zones: &'static str,
-}
-
-impl TopologyProfile {
-    pub fn guide(self) -> IntentGuide {
-        const JOINS: &str =
-            "Can be joined by single corridors (Growth or Binary partition layout).";
-        const STYLE: &str = "Shapes only: this intent crosses every zone boundary.";
-        let (makes, needs, sets, zones) = match self {
-            Self::Classic => (
-                "An open-ended floor: rooms and corridors shape it, then cycles are added up to the density δ.",
-                "Nothing in particular.",
-                "Nothing: every setting stays as it is.",
-                JOINS,
-            ),
-            Self::Backbone => (
-                "A route from the entrance to the exit with side branches to explore.",
-                "An entrance and an exit.",
-                "Nothing: at least two side branches are required and checked once the floor is built.",
-                JOINS,
-            ),
-            Self::Hub => (
-                "A crossroads: at least one room with three ways out.",
-                "Nothing in particular.",
-                "Nothing: the requirement is checked once the floor is built.",
-                JOINS,
-            ),
-            Self::RedundantExit => (
-                "Two independent routes to the exit, so no single corridor cuts it off.",
-                "An entrance, an exit, one island, and a door on the exit for each route.",
-                "Turns on the entrance and the exit, one island and at least two doors on the exit.",
-                "Shapes only: a single-corridor join would leave one route.",
-            ),
-            Self::LongLoop => (
-                "Only long cycles, of four rooms or more: no small loops.",
-                "Nothing in particular.",
-                "Nothing: the requirement is checked once the floor is built.",
-                JOINS,
-            ),
-            Self::SpineWithDetours => (
-                "A main route is built first, then dead-end branches and detours that rejoin it farther on.",
-                "Growth, an entrance and an exit, one island.",
-                "Turns on Growth, the entrance and the exit, one island, and a growth depth that reaches the exit.",
-                STYLE,
-            ),
-            Self::Ring => (
-                "Rooms round an empty court: two ways round to an exit opposite the entrance.",
-                "Growth from the north border, an entrance and an exit, one island, and a world big enough for the ring.",
-                "Turns on Growth from the north, the entrance and the exit, one island and two doors on the exit.",
-                STYLE,
-            ),
-            Self::HubAndWings => (
-                "A central hall that is the entrance, with three or four wings of different depths; the longest ends at the exit.",
-                "Growth from the centre, an entrance and an exit, one island.",
-                "Turns on Growth from the middle, the entrance and the exit, one island and a hub degree of three.",
-                STYLE,
-            ),
-        };
-        IntentGuide {
-            makes,
-            needs,
-            sets,
-            zones,
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -254,12 +136,6 @@ pub struct TopologySpec {
     pub min_exit_routes: usize,
     pub min_cycle_length: usize,
     pub min_hub_degree: usize,
-    #[serde(skip_serializing_if = "is_zero")]
-    pub min_detours: usize,
-}
-
-fn is_zero(value: &usize) -> bool {
-    *value == 0
 }
 
 impl Default for TopologySpec {
@@ -271,48 +147,56 @@ impl Default for TopologySpec {
             min_exit_routes: 1,
             min_cycle_length: 0,
             min_hub_degree: 0,
-            min_detours: 0,
         }
     }
 }
 
 impl TopologySpec {
-    /// The requirements of the profile and the explicit minimums. Side branches and independent routes are measured from the
-    /// path between the entrance and the exit, so without both they cannot hold and are left out.
-    pub fn requirements_with(self, anchors: bool) -> Self {
+    /// The requirements of the profile and the explicit minimums.
+    ///
+    /// Side branches and independent routes are measured from the path between the entrance
+    /// and the exit, so without both they cannot hold and are left out.
+    #[must_use]
+    pub const fn requirements_with(self, anchors: bool) -> Self {
         let mut out = self.requirements();
         if !anchors {
             out.min_branches = 0;
             out.min_branch_depth = 0;
             out.min_exit_routes = 1;
-            out.min_detours = 0;
         }
         out
     }
 
-    pub fn requirements(self) -> Self {
+    #[must_use]
+    pub const fn requirements(self) -> Self {
         let mut out = self;
-        if out.min_branch_depth > 0 {
-            out.min_branches = out.min_branches.max(1);
+        if out.min_branch_depth > 0 && out.min_branches < 1 {
+            out.min_branches = 1;
         }
         match self.profile {
             TopologyProfile::Classic => {}
             TopologyProfile::Backbone => {
-                out.min_branches = out.min_branches.max(2);
-                out.min_branch_depth = out.min_branch_depth.max(1);
+                if out.min_branches < 2 {
+                    out.min_branches = 2;
+                }
+                if out.min_branch_depth < 1 {
+                    out.min_branch_depth = 1;
+                }
             }
-            TopologyProfile::Hub => out.min_hub_degree = out.min_hub_degree.max(3),
-            TopologyProfile::RedundantExit => out.min_exit_routes = out.min_exit_routes.max(2),
-            TopologyProfile::LongLoop => out.min_cycle_length = out.min_cycle_length.max(4),
-            TopologyProfile::HubAndWings => out.min_hub_degree = out.min_hub_degree.max(3),
-            TopologyProfile::Ring => {
-                out.min_exit_routes = out.min_exit_routes.max(2);
-                out.min_cycle_length = out.min_cycle_length.max(4);
+            TopologyProfile::Hub => {
+                if out.min_hub_degree < 3 {
+                    out.min_hub_degree = 3;
+                }
             }
-            TopologyProfile::SpineWithDetours => {
-                out.min_branches = out.min_branches.max(1);
-                out.min_branch_depth = out.min_branch_depth.max(1);
-                out.min_detours = out.min_detours.max(1);
+            TopologyProfile::RedundantExit => {
+                if out.min_exit_routes < 2 {
+                    out.min_exit_routes = 2;
+                }
+            }
+            TopologyProfile::LongLoop => {
+                if out.min_cycle_length < 4 {
+                    out.min_cycle_length = 4;
+                }
             }
         }
         out
@@ -429,23 +313,25 @@ pub struct Params {
     // Leaf chambers (§7.6)
     pub leaves: i32,
     pub leaf_classes: ByClass,
-    /// Junction conductance ω_h (§4.2.1): null merges the arms into one space. Shown, not used by the generator.
+    /// Junction conductance `ω_h` (§5.3): `None` merges the arms (`ω_h = ∞`), `Some(0.0)` disables T/X junctions, and finite `w > 0` scales junction weights by `w / (1 + w)` and attenuates junction coupling in `λ₂`.
     pub junction: Option<f64>,
     #[serde(default)]
     pub topology: TopologySpec,
     #[serde(default)]
     pub growth: GrowthSpec,
-    #[serde(default, skip_serializing_if = "ZoneSpec::is_off")]
-    pub zones: ZoneSpec,
-    /// The levels of a stacked floor; left out of the JSON with one level.
-    #[serde(default, skip_serializing_if = "LevelsSpec::is_off")]
-    pub levels: LevelsSpec,
-    /// The environment layers; left out of the JSON while all are off.
-    #[serde(default, skip_serializing_if = "crate::environment::EnvSpec::is_off")]
-    pub environment: crate::environment::EnvSpec,
+    /// Optional progression layer (zones, semantic room tags, lock-and-key).
+    #[serde(default)]
+    pub progression: ProgressionSpec,
+    /// Optional multi-floor campaign configuration (`floors == 1` is a single floor).
+    #[serde(default)]
+    pub campaign: CampaignSpec,
+    /// Optional human-in-the-loop geometric constraints (pinned rooms and forbidden zones).
+    #[serde(default)]
+    pub constraints: FloorConstraints,
 }
 
 /// The pair key of the mixing matrix, the same whatever the order.
+#[must_use]
 pub fn mix_key(a: ShapeClass, b: ShapeClass) -> String {
     let (x, y) = if a.index() <= b.index() {
         (a, b)
@@ -513,340 +399,202 @@ fn base() -> Params {
         junction: None,
         topology: TopologySpec::default(),
         growth: GrowthSpec::default(),
-        zones: ZoneSpec::default(),
-        levels: LevelsSpec::default(),
-        environment: Default::default(),
+        progression: ProgressionSpec::default(),
+        campaign: CampaignSpec::default(),
+        constraints: FloorConstraints::default(),
     }
+}
+
+fn check_float(field: &str, value: f64, min: f64, max: f64) -> Result<(), ValidationError> {
+    if value.is_finite() && (min..=max).contains(&value) {
+        Ok(())
+    } else {
+        Err(ValidationError::FloatOutOfRange {
+            field: field.to_owned(),
+            min,
+            max,
+        })
+    }
+}
+
+fn check_int(field: &str, value: i32, min: i32, max: i32) -> Result<(), ValidationError> {
+    if (min..=max).contains(&value) {
+        Ok(())
+    } else {
+        Err(ValidationError::IntOutOfRange {
+            field: field.to_owned(),
+            min,
+            max,
+        })
+    }
+}
+
+fn check_count(field: &str, value: usize, max: usize) -> Result<(), ValidationError> {
+    if value <= max {
+        Ok(())
+    } else {
+        Err(ValidationError::CountOutOfRange {
+            field: field.to_owned(),
+            max,
+        })
+    }
+}
+
+fn check_by_class(name: &str, values: ByClass, min: f64, max: f64) -> Result<(), ValidationError> {
+    for (class, value) in [
+        ("rect", values.rect),
+        ("disc", values.disc),
+        ("oct", values.oct),
+        ("L", values.l),
+        ("star", values.star),
+    ] {
+        check_float(&format!("{name}.{class}"), value, min, max)?;
+    }
+    Ok(())
 }
 
 impl Params {
-    /// Apply an explicitly chosen intent and the settings it needs; importing JSON never calls this.
-    pub fn apply_intent(&mut self, profile: TopologyProfile) {
-        self.topology.profile = profile;
-        if profile == TopologyProfile::SpineWithDetours {
-            self.layout = Layout::Growth;
-            self.entrance = true;
-            self.exit_room = true;
-            self.growth.islands = 1;
-            let req = self.topology.requirements();
-            self.topology.min_branches = req.min_branches;
-            self.topology.min_branch_depth = req.min_branch_depth;
-            self.topology.min_detours = req.min_detours;
-            self.growth.depth = self
-                .growth
-                .depth
-                .max(self.exit_min_hops + req.min_branch_depth as i32);
+    /// Checks every parameter against its supported domain and finite numeric bounds.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ValidationError`] identifying the first parameter that violates its domain.
+    pub fn validate(&self) -> Result<(), ValidationError> {
+        self.validate_grid_and_corridors()?;
+        for (name, value) in [
+            ("pI", self.p_i),
+            ("pL", self.p_l),
+            ("pZ", self.p_z),
+            ("pW", self.p_w),
+            ("pT", self.p_t),
+            ("pX", self.p_x),
+            ("costBend", self.cost_bend),
+            ("costLen", self.cost_len),
+            ("cost45", self.cost45),
+            ("costFacing", self.cost_facing),
+        ] {
+            check_float(name, value, 0.0, 1000.0)?;
         }
-        if profile == TopologyProfile::HubAndWings {
-            self.layout = Layout::Growth;
-            self.growth.start = GrowthStart::Center;
-            self.entrance = true;
-            self.exit_room = true;
-            self.growth.islands = 1;
-            self.topology.min_hub_degree = self.topology.requirements().min_hub_degree.min(4);
-            self.growth.depth = self.growth.depth.max(self.exit_min_hops + 1);
+        check_by_class("weights", self.weights, 0.0, 1000.0)?;
+        check_by_class("maxOf", self.max_of, 0.0, 10000.0)?;
+        for (class, value) in [
+            ("rect", self.max_of.rect),
+            ("disc", self.max_of.disc),
+            ("oct", self.max_of.oct),
+            ("L", self.max_of.l),
+            ("star", self.max_of.star),
+        ] {
+            if value.fract() != 0.0 {
+                return Err(ValidationError::NotAnInteger {
+                    field: format!("maxOf.{class}"),
+                });
+            }
         }
-        if profile == TopologyProfile::Ring {
-            self.layout = Layout::Growth;
-            self.growth.start = GrowthStart::North;
-            self.entrance = true;
-            self.exit_room = true;
-            self.growth.islands = 1;
-            self.exit_doors = self.exit_doors.max(2);
-            self.growth.depth = self.growth.depth.max(self.ring_rooms() as i32 / 2 + 1);
+        check_by_class("leafClasses", self.leaf_classes, 0.0, 1000.0)?;
+        for (name, value) in &self.mix {
+            check_float(&format!("mix.{name}"), *value, 0.0, 1.0)?;
         }
-        if profile == TopologyProfile::RedundantExit {
-            self.entrance = true;
-            self.exit_room = true;
-            self.growth.islands = 1;
-            self.exit_doors = self
-                .exit_doors
-                .max(self.topology.requirements().min_exit_routes as i32);
+        if let Some(value) = self.junction {
+            check_float("junction", value, 0.0, 10000.0)?;
         }
+        check_int("exitDoors", self.exit_doors, 1, 1000)?;
+        check_int("exitMinHops", self.exit_min_hops, 1, 1000)?;
+        check_int("leaves", self.leaves, 0, 1000)?;
+        check_count("topology.minBranches", self.topology.min_branches, 1000)?;
+        check_count(
+            "topology.minBranchDepth",
+            self.topology.min_branch_depth,
+            1000,
+        )?;
+        check_count(
+            "topology.minExitRoutes",
+            self.topology.min_exit_routes,
+            1000,
+        )?;
+        check_count(
+            "topology.minCycleLength",
+            self.topology.min_cycle_length,
+            1000,
+        )?;
+        check_count("topology.minHubDegree", self.topology.min_hub_degree, 1000)?;
+        if !(1..=8).contains(&self.progression.zones) {
+            return Err(ValidationError::CountOutOfRange {
+                field: "progression.zones".into(),
+                max: 8,
+            });
+        }
+        check_count("progression.maxLocks", self.progression.max_locks, 6)?;
+        if !(1..=16).contains(&self.campaign.floors) {
+            return Err(ValidationError::CountOutOfRange {
+                field: "campaign.floors".into(),
+                max: 16,
+            });
+        }
+        self.constraints.validate()?;
+        Ok(())
     }
 
-    /// Most zones the world holds: the strips cut along its longer side stay two cells wide, up to four.
-    pub fn zone_limit(&self) -> usize {
-        (self.cols.max(self.rows).max(1) as usize / 2).clamp(2, 4)
+    fn validate_grid_and_corridors(&self) -> Result<(), ValidationError> {
+        check_int("cols", self.cols, 1, 64)?;
+        check_int("rows", self.rows, 1, 64)?;
+        check_float("cellW", self.cell_w, 1.0, 5000.0)?;
+        check_float("cellH", self.cell_h, 1.0, 5000.0)?;
+        check_float("gap", self.gap, 0.0, 1000.0)?;
+        check_int("big", self.big, 0, 1000)?;
+        check_float("drop", self.drop, 0.0, 1.0)?;
+        check_float("layoutJitter", self.layout_jitter, 0.0, 0.45)?;
+        check_float("homophily", self.homophily, -1.0, 1.0)?;
+        check_float("portStep", self.port_step, 0.1, 10000.0)?;
+        check_float("width", self.width, 0.1, 10000.0)?;
+        check_float("clear", self.clear, 0.0, 1000.0)?;
+        check_float("exit", self.exit, 0.1, 10000.0)?;
+        check_float("seg", self.seg, 0.1, 10000.0)?;
+        check_float("minLen", self.min_len, 0.1, 10000.0)?;
+        check_float("near", self.near, 0.1, 10000.0)?;
+        check_float("delta", self.delta, 0.0, 1.0)?;
+        if !matches!(self.m, 4 | 8) {
+            return Err(ValidationError::InvalidChoice {
+                field: "m",
+                allowed: "4 or 8",
+            });
+        }
+        if !matches!(self.disc_ports, 4 | 8 | 16) {
+            return Err(ValidationError::InvalidChoice {
+                field: "discPorts",
+                allowed: "4, 8 or 16",
+            });
+        }
+        if !matches!(self.max_bends, 0 | 1 | 2 | 4 | 5 | 6) {
+            return Err(ValidationError::InvalidChoice {
+                field: "maxBends",
+                allowed: "0, 1, 2, 4, 5 or 6",
+            });
+        }
+        check_int("growth.rooms", self.growth.rooms, 0, 2000)?;
+        check_int("growth.branch", self.growth.branch, 1, 16)?;
+        check_int("growth.depth", self.growth.depth, 1, 200)?;
+        check_int("growth.islands", self.growth.islands, 1, 16)?;
+        check_float("growth.cluster", self.growth.cluster, -10.0, 10.0)?;
+        check_float("growth.reach", self.growth.reach, 0.0, 20.0)?;
+        check_int("starCells", self.star_cells, 1, 1000)?;
+        Ok(())
     }
 
-    /// The zones in use: 1 without zoning.
-    pub fn zone_count(&self) -> usize {
-        if self.zones.count >= 2 {
-            self.zones.count.min(self.zone_limit())
-        } else {
-            1
-        }
-    }
-
-    /// The strip of zone `k` as `[x0, y0, x1, y1]`, in the world of the scaffold (from the origin, `cols` by `rows` cells).
-    pub fn zone_strip(&self, k: usize) -> [f64; 4] {
-        let (w, h) = (
-            self.cols.max(1) as f64 * self.cell_w,
-            self.rows.max(1) as f64 * self.cell_h,
-        );
-        let n = self.zone_count() as f64;
-        let (lo, hi) = (k as f64 / n, (k + 1) as f64 / n);
-        if w >= h {
-            [w * lo, 0.0, w * hi, h]
-        } else {
-            [0.0, h * lo, w, h * hi]
-        }
-    }
-
-    /// The zone a point stands in. A pure function of the point and Λ: it draws nothing from the generator.
-    pub fn zone_of(&self, at: [f64; 2]) -> usize {
-        let n = self.zone_count();
-        let (w, h) = (
-            self.cols.max(1) as f64 * self.cell_w,
-            self.rows.max(1) as f64 * self.cell_h,
-        );
-        let t = if w >= h { at[0] / w } else { at[1] / h };
-        ((t * n as f64).floor().max(0.0) as usize).min(n - 1)
-    }
-
-    /// Why zones cannot be joined by single corridors with this layout and intent, if they cannot.
-    pub fn zone_bottleneck_blocker(&self) -> Option<&'static str> {
-        if !self.layout.places_freely() {
-            return Some(
-                "Single-corridor joins need the Growth or Binary partition layout; the grid only gets zone styles.",
-            );
-        }
-        matches!(
-            self.topology.profile,
-            TopologyProfile::Ring | TopologyProfile::HubAndWings | TopologyProfile::SpineWithDetours
-        )
-        .then_some("This intent crosses every zone boundary, so zones keep their styles but cannot be single corridors.")
-    }
-
-    /// Whether the zones are joined by single corridors (it needs a layout that places rooms in free space, zone by zone).
-    pub fn bottleneck_on(&self) -> bool {
-        self.zone_count() > 1 && self.zones.bottleneck && self.layout.places_freely()
-    }
-
-    /// Clumps of the grown layout joined by single corridors: the zones when they are bottlenecks, else the islands.
-    pub fn clumps(&self) -> usize {
-        if self.bottleneck_on() {
-            self.zone_count()
-        } else if self.layout == Layout::Growth {
-            self.growth.islands.max(1) as usize
-        } else {
-            1
-        }
-    }
-
-    /// Turns zoning on with `count` zones. A zone's look is its shape class, so with rectangles only the weights get a mix.
-    pub fn set_zones(&mut self, count: usize, bottleneck: bool) {
-        self.zones = ZoneSpec { count, bottleneck };
-        let others = [
-            ShapeClass::Disc,
-            ShapeClass::Oct,
-            ShapeClass::L,
-            ShapeClass::Star,
-        ];
-        if count >= 2 && others.iter().all(|c| self.weights.get(*c) <= 0.0) {
-            self.weights = ByClass::new(0.4, 0.2, 0.2, 0.2, 0.0);
-        }
-    }
-
-    /// Rooms in each wing of the hub, the first being the route to the exit: `exitMinHops` rooms, then one fewer each, never fewer
-    /// than one. The wings are as many as the hub degree asks for, three at least and four at most.
-    pub fn hub_wing_depths(&self) -> Vec<usize> {
-        let hops = self.exit_min_hops.max(1) as usize;
-        let wings = self.topology.requirements().min_hub_degree.clamp(3, 4);
-        (0..wings).map(|i| hops.saturating_sub(i).max(1)).collect()
-    }
-
-    /// Rooms on the ring: even, so the exit stands opposite the entrance at `exitMinHops` or more room hops from it.
-    pub fn ring_rooms(&self) -> usize {
-        (2 * self.exit_min_hops.max(2)) as usize
-    }
-
-    /// The ellipse the ring rooms centre on: the world's middle and the radii that keep the first room a `gap` from the north border.
-    pub fn ring_ellipse(&self) -> ([f64; 2], [f64; 2]) {
-        let (w, h) = (
-            self.cols.max(1) as f64 * self.cell_w,
-            self.rows.max(1) as f64 * self.cell_h,
-        );
-        let (bw, bh) = (self.cell_w - 2.0 * self.gap, self.cell_h - 2.0 * self.gap);
-        (
-            [w / 2.0, h / 2.0],
-            [
-                (w / 2.0 - self.gap - bw / 2.0).max(1.0),
-                (h / 2.0 - self.gap - bh / 2.0).max(1.0),
-            ],
-        )
-    }
-
-    /// How many one-cell rooms fit round the ring ellipse, a room and a minimum corridor apart (Ramanujan's perimeter).
-    pub fn ring_capacity(&self) -> usize {
-        let (_, [a, b]) = self.ring_ellipse();
-        let perimeter =
-            std::f64::consts::PI * (3.0 * (a + b) - ((3.0 * a + b) * (a + 3.0 * b)).sqrt());
-        let step = self.cell_w - 2.0 * self.gap + self.min_len;
-        (perimeter / step.max(1.0)).floor() as usize
-    }
-
-    /// Combinations that cannot express the requested intent, before spending attempts on geometry.
-    pub fn intent_error(&self) -> Option<&'static str> {
-        if self.topology.profile == TopologyProfile::SpineWithDetours {
-            if self.layout != Layout::Growth
-                || !self.entrance
-                || !self.exit_room
-                || self.growth.islands != 1
-            {
-                return Some(
-                    "Spine with detours needs Growth, an entrance and exit, and one island.",
-                );
-            }
-            if self.growth.depth < self.exit_min_hops {
-                return Some("Growth depth must reach the requested main route length.");
-            }
-        }
-        if self.levels.count > 1 || self.levels != LevelsSpec::default() {
-            if !(1..=8).contains(&self.levels.count) {
-                return Some("Levels: from 1 to 8.");
-            }
-            if !(1..=4).contains(&self.levels.stairs) {
-                return Some("Levels: from 1 to 4 stairs between two levels.");
-            }
-            if !(self.levels.storey.is_finite() && self.levels.storey > 0.0) {
-                return Some("Levels: the height of a storey must be greater than 0.");
-            }
-            if self.levels.count > 1 && !(self.entrance && self.exit_room) {
-                return Some(
-                    "Levels need an entrance and an exit: the path climbs from one to the other.",
-                );
-            }
-            if self.levels.count > 1
-                && self.environment.height.enabled
-                && self.environment.height.phase == crate::environment::LayerPhase::Before
-            {
-                return Some("Height before the layout is not available with several levels yet.");
-            }
-        }
-        if self.zones.count >= 2 {
-            if self.zones.count > self.zone_limit() {
-                return Some(
-                    "The world is too small for that many zones: each strip needs two cells.",
-                );
-            }
-            if self.zones.bottleneck {
-                if let Some(reason) = self.zone_bottleneck_blocker() {
-                    return Some(reason);
-                }
-            }
-        }
-        if self.environment.height.enabled {
-            if let Some(error) = self.environment.height.error() {
-                return Some(error);
-            }
-        }
-        if self.environment.light.enabled {
-            if let Some(error) = self.environment.light.error() {
-                return Some(error);
-            }
-        }
-        if self.environment.events.enabled {
-            if let Some(error) = self.environment.events.error() {
-                return Some(error);
-            }
-            if self
-                .environment
-                .events
-                .list
-                .iter()
-                .any(|e| e.zone.is_some_and(|z| z >= self.zone_count()))
-            {
-                return Some("Events: a kind is limited to a zone the map does not have.");
-            }
-            let env = &self.environment;
-            for c in self
-                .environment
-                .events
-                .list
-                .iter()
-                .flat_map(|e| &e.conditions)
-            {
-                use crate::environment::ConditionField as F;
-                let missing = match c.field {
-                    F::Height => !env.height.enabled,
-                    F::WaterDepth | F::Humidity => !env.water.enabled,
-                    F::Temperature => !env.climate.enabled,
-                    F::Light => !env.light.enabled,
-                    F::Level => false,
-                };
-                if missing {
-                    return Some("Events: a condition needs the layer it looks at turned on.");
-                }
-            }
-        }
-        if self.environment.climate.enabled {
-            if !self.environment.height.enabled {
-                return Some("Climate needs the depth: turn Height on too.");
-            }
-            if let Some(error) = self.environment.climate.error() {
-                return Some(error);
-            }
-        }
-        if self.environment.water.enabled {
-            if !self.environment.height.enabled {
-                return Some("Water runs down the ground: turn Height on too.");
-            }
-            if let Some(error) = self.environment.water.error() {
-                return Some(error);
-            }
-        }
-        if self.topology.profile == TopologyProfile::HubAndWings
-            && (self.layout != Layout::Growth
-                || self.growth.start != GrowthStart::Center
-                || !self.entrance
-                || !self.exit_room
-                || self.growth.islands != 1)
-        {
-            return Some(
-                "Hub and wings needs Growth starting at the centre, an entrance and exit, and one island.",
-            );
-        }
-        if self.topology.profile == TopologyProfile::Ring {
-            if self.layout != Layout::Growth
-                || self.growth.start != GrowthStart::North
-                || !self.entrance
-                || !self.exit_room
-                || self.growth.islands != 1
-            {
-                return Some(
-                    "Ring needs Growth starting at the north border, an entrance and exit, and one island.",
-                );
-            }
-            if self.ring_rooms() > self.ring_capacity() {
-                return Some("The ring needs more rooms than fit around this world.");
-            }
-        }
-        if self.entrance
-            && self.exit_room
-            && self.topology_requirements().min_exit_routes > self.exit_doors.max(0) as usize
-        {
-            return Some("The exit needs at least one door per independent route.");
-        }
-        None
-    }
-
-    /// The topology requirements this Λ can meet: those that need the path between an entrance and an exit are left out without
-    /// both, and independent routes to the exit are left out with several islands, whose bridges are single corridors.
-    pub fn topology_requirements(&self) -> TopologySpec {
-        let mut out = self
-            .topology
-            .requirements_with(self.entrance && self.exit_room);
-        if self.clumps() > 1 {
-            out.min_exit_routes = 1;
-        }
-        out
+    /// The topology requirements this Λ can meet.
+    ///
+    /// Requirements that need the path between an entrance and an exit are left out without
+    /// both. Multi-island growth floors support independent routes to the exit via secondary
+    /// inter-island bridges.
+    #[must_use]
+    pub const fn topology_requirements(&self) -> TopologySpec {
+        self.topology
+            .requirements_with(self.entrance && self.exit_room)
     }
 }
 
-/// A starting size for the floor: the grid and how many large blocks and leaf chambers go with it. A quick way to begin;
-/// every other parameter stays at its default and any value can be changed afterwards.
+/// A starting size for the floor: the grid, large blocks, and leaf chambers.
+///
+/// Every other parameter stays at its default and any value can be changed afterwards.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Size {
     Small,
@@ -856,24 +604,35 @@ pub enum Size {
 }
 
 impl Size {
-    pub const ALL: [Size; 4] = [Size::Small, Size::Medium, Size::Large, Size::Huge];
+    pub const ALL: [Self; 4] = [Self::Small, Self::Medium, Self::Large, Self::Huge];
 
-    pub fn name(self) -> &'static str {
+    #[must_use]
+    pub const fn name(self) -> &'static str {
         ["small", "medium", "large", "huge"][self as usize]
     }
 
     /// The size at position `n` (1 to 4) of `ALL`, clamped.
-    pub fn of_index(n: usize) -> Size {
-        Size::ALL[n.clamp(1, 4) - 1]
+    #[must_use]
+    pub const fn of_index(n: usize) -> Self {
+        let clamped = if n < 1 {
+            1
+        } else if n > 4 {
+            4
+        } else {
+            n
+        };
+        Self::ALL[clamped - 1]
     }
 
     /// Columns by rows of the grid.
-    pub fn grid(self) -> (i32, i32) {
+    #[must_use]
+    pub const fn grid(self) -> (i32, i32) {
         [(4, 3), (6, 5), (10, 8), (16, 12)][self as usize]
     }
 }
 
 /// Λ of a size: the grid, about one large block in seven cells, one leaf chamber in eight and the exit distance that fits.
+#[must_use]
 pub fn params_of_size(size: Size) -> Params {
     let mut p = base();
     let (cols, rows) = size.grid();
@@ -887,8 +646,11 @@ pub fn params_of_size(size: Size) -> Params {
     p
 }
 
-/// `params_of_size` with every shape, junction and connection option switched on, for tests, benchmarks and demos: a floor that
-/// uses the whole generator. It is not a preset of the apps, which start from `params_of_size`.
+/// `params_of_size` with every shape, junction and connection option switched on.
+///
+/// Intended for tests, benchmarks and demos: a floor that uses the whole generator.
+/// It is not a preset of the apps, which start from `params_of_size`.
+#[must_use]
 pub fn rich_of_size(size: Size) -> Params {
     let mut p = params_of_size(size);
     p.m = 8;

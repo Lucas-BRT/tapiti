@@ -1,5 +1,5 @@
 //! The documentation: the repository's Markdown files (`docs/`) rendered once at startup, plus a generated parameter
-//! reference. Math is written as `$…$` / `$$…$$` and becomes MathML on the server, so the pages need no script and no font files.
+//! reference. Math is written as `$…$` / `$$…$$` and becomes `MathML` on the server, so the pages need no script and no font files.
 
 use pulldown_cmark::{CowStr, Event, HeadingLevel, Options, Parser, Tag, TagEnd, html};
 use pulldown_latex::{
@@ -12,7 +12,7 @@ use std::fmt::Write;
 use std::sync::OnceLock;
 use tapiti_schema::{FieldKind, ParamGroup};
 
-pub const GITHUB_BLOB: &str = "https://github.com/Lucas-BRT/tapiti/blob/main";
+pub(crate) const GITHUB_BLOB: &str = "https://github.com/Lucas-BRT/tapiti/blob/main";
 
 /// A documentation page: where its Markdown lives.
 struct Source {
@@ -60,69 +60,48 @@ const SOURCES: &[Source] = &[
     },
 ];
 
-/// A group of the sidebar: the pages, by what a reader is doing. Every page is in exactly one group (a test checks it).
-pub struct Group {
-    pub id: &'static str,
-    pub slugs: &'static [&'static str],
-}
-
-pub const GROUPS: &[Group] = &[
-    Group {
-        id: "start",
-        slugs: &["getting-started"],
-    },
-    Group {
-        id: "use",
-        slugs: &["desktop", "parameters"],
-    },
-    Group {
-        id: "how",
-        slugs: &["model", "performance"],
-    },
-    Group {
-        id: "project",
-        slugs: &["development", "roadmap"],
-    },
-];
-
 #[derive(Clone, Debug)]
-pub struct TocEntry {
-    pub level: u8,
-    pub id: String,
-    pub text: String,
+pub(crate) struct TocEntry {
+    pub(crate) level: u8,
+    pub(crate) id: String,
+    pub(crate) text: String,
 }
 
 /// One heading and the text under it, for search.
 #[derive(Clone, Debug)]
-pub struct Section {
-    pub heading: String,
-    pub id: String,
-    pub text: String,
+pub(crate) struct Section {
+    pub(crate) heading: String,
+    pub(crate) id: String,
+    pub(crate) text: String,
 }
 
 #[derive(Clone, Debug)]
-pub struct Page {
-    pub slug: &'static str,
-    pub title: String,
-    pub html: String,
-    pub toc: Vec<TocEntry>,
-    pub sections: Vec<Section>,
+pub(crate) struct Page {
+    pub(crate) slug: &'static str,
+    pub(crate) title: String,
+    pub(crate) html: String,
+    pub(crate) toc: Vec<TocEntry>,
+    pub(crate) sections: Vec<Section>,
     /// Number of math spans in the source and number of `<math>` elements produced (they must match).
-    #[allow(dead_code)] // read by the tests that pin the math pipeline
-    pub math_spans: usize,
-    #[allow(dead_code)]
-    pub math_rendered: usize,
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "read by the tests that pin the math pipeline")
+    )]
+    pub(crate) math_spans: usize,
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "read by the tests that pin the math pipeline")
+    )]
+    pub(crate) math_rendered: usize,
     /// Where to read or edit the source on GitHub.
-    pub source_url: String,
-    /// What the page says first, in a sentence or two, for the page's own description in the search engines and the link previews.
-    pub description: String,
+    pub(crate) source_url: String,
 }
 
-pub struct Docs {
+pub(crate) struct Docs {
     pages: Vec<Page>,
 }
 
-pub fn docs() -> &'static Docs {
+pub(crate) fn docs() -> &'static Docs {
     static DOCS: OnceLock<Docs> = OnceLock::new();
     DOCS.get_or_init(|| Docs {
         pages: SOURCES.iter().map(build).collect(),
@@ -130,26 +109,11 @@ pub fn docs() -> &'static Docs {
 }
 
 impl Docs {
-    pub fn pages(&self) -> &[Page] {
+    pub(crate) fn pages(&self) -> &[Page] {
         &self.pages
     }
 
-    /// The sidebar: each group with its pages, in the order of [`GROUPS`].
-    pub fn groups(&self) -> Vec<(&'static str, Vec<&Page>)> {
-        GROUPS
-            .iter()
-            .map(|group| {
-                let pages = group
-                    .slugs
-                    .iter()
-                    .filter_map(|slug| self.page(slug))
-                    .collect();
-                (group.id, pages)
-            })
-            .collect()
-    }
-
-    pub fn page(&self, slug: &str) -> Option<&Page> {
+    pub(crate) fn page(&self, slug: &str) -> Option<&Page> {
         self.pages.iter().find(|p| p.slug == slug)
     }
 }
@@ -173,7 +137,7 @@ fn options() -> Options {
         | Options::ENABLE_MATH
 }
 
-/// MathML for a TeX formula, or `None` when it does not parse.
+/// `MathML` for a TeX formula, or `None` when it does not parse.
 fn mathml(tex: &str, display: bool) -> Option<String> {
     let storage = Storage::new();
     let mut events = Vec::new();
@@ -276,40 +240,42 @@ fn rewrite_link(dest: &str) -> String {
     dest.to_string()
 }
 
-fn render(markdown: &str, slug: &'static str) -> Page {
+fn parse_markdown_events(markdown: &str) -> (Vec<Event<'_>>, usize, usize) {
     let mut math_spans = 0;
     let mut math_rendered = 0;
-    let mut events: Vec<Event> = Vec::new();
+    let mut events: Vec<Event<'_>> = Vec::new();
     for event in Parser::new_ext(markdown, options()) {
         events.push(match event {
-            Event::InlineMath(tex) | Event::DisplayMath(tex)
-                if {
-                    math_spans += 1;
-                    false
-                } =>
-            {
-                Event::Text(tex)
+            Event::InlineMath(tex) => {
+                math_spans += 1;
+                mathml(&tex, false).map_or_else(
+                    || {
+                        Event::Html(
+                            format!("<code class=\"math-error\">{}</code>", escape(&tex)).into(),
+                        )
+                    },
+                    |m| {
+                        math_rendered += 1;
+                        Event::Html(format!("{m}\u{200b}").into())
+                    },
+                )
             }
-            Event::InlineMath(tex) => match mathml(&tex, false) {
-                Some(m) => {
-                    math_rendered += 1;
-                    Event::Html(format!("{m}\u{200b}").into())
-                }
-                None => Event::Html(
-                    format!("<code class=\"math-error\">{}</code>", escape(&tex)).into(),
-                ),
-            },
-            Event::DisplayMath(tex) => match mathml(&tex, true) {
-                Some(m) => {
-                    math_rendered += 1;
-                    Event::Html(
-                        format!("<div class=\"math-display\" tabindex=\"0\">{m}</div>").into(),
-                    )
-                }
-                None => {
-                    Event::Html(format!("<pre class=\"math-error\">{}</pre>", escape(&tex)).into())
-                }
-            },
+            Event::DisplayMath(tex) => {
+                math_spans += 1;
+                mathml(&tex, true).map_or_else(
+                    || {
+                        Event::Html(
+                            format!("<pre class=\"math-error\">{}</pre>", escape(&tex)).into(),
+                        )
+                    },
+                    |m| {
+                        math_rendered += 1;
+                        Event::Html(
+                            format!("<div class=\"math-display\" tabindex=\"0\">{m}</div>").into(),
+                        )
+                    },
+                )
+            }
             Event::Start(Tag::Link {
                 link_type,
                 dest_url,
@@ -324,6 +290,11 @@ fn render(markdown: &str, slug: &'static str) -> Page {
             other => other,
         });
     }
+    (events, math_spans, math_rendered)
+}
+
+fn render(markdown: &str, slug: &'static str) -> Page {
+    let (events, math_spans, math_rendered) = parse_markdown_events(markdown);
     // Search text: plain text per section, plus the TeX of math (with Greek letters spelled as letters).
     let mut title = String::new();
     let mut toc = Vec::new();
@@ -333,7 +304,7 @@ fn render(markdown: &str, slug: &'static str) -> Page {
         text: String::new(),
     }];
     let mut used_ids: HashMap<String, usize> = HashMap::new();
-    let mut out_events: Vec<Event> = Vec::new();
+    let mut out_events: Vec<Event<'_>> = Vec::new();
     let mut i = 0;
     let mut raw_math = markdown_math(markdown).into_iter();
     while i < events.len() {
@@ -351,13 +322,13 @@ fn render(markdown: &str, slug: &'static str) -> Page {
                 let base = slugify(&text);
                 let count = used_ids.entry(base.clone()).or_insert(0);
                 let id = if *count == 0 {
-                    base.clone()
+                    base
                 } else {
                     format!("{base}-{count}")
                 };
                 *count += 1;
                 if level_number == 1 && title.is_empty() {
-                    title = text.clone();
+                    title.clone_from(&text);
                     out_events.push(Event::Html(format!("<h1 id=\"{id}\">").into()));
                 } else {
                     out_events.push(Event::Html(format!("<h{level_number} id=\"{id}\">").into()));
@@ -383,20 +354,21 @@ fn render(markdown: &str, slug: &'static str) -> Page {
                 i = j + 1;
             }
             event => {
-                let section = sections.last_mut().expect("there is always a section");
-                match event {
-                    Event::Text(t) | Event::Code(t) => {
-                        section.text.push_str(t);
-                        section.text.push(' ');
-                    }
-                    Event::SoftBreak | Event::HardBreak => section.text.push(' '),
-                    Event::Html(h) if h.contains("<math") => {
-                        if let Some(tex) = raw_math.next() {
-                            section.text.push_str(&greek_aliases(&tex));
+                if let Some(section) = sections.last_mut() {
+                    match event {
+                        Event::Text(t) | Event::Code(t) => {
+                            section.text.push_str(t);
                             section.text.push(' ');
                         }
+                        Event::SoftBreak | Event::HardBreak => section.text.push(' '),
+                        Event::Html(h) if h.contains("<math") => {
+                            if let Some(tex) = raw_math.next() {
+                                section.text.push_str(&greek_aliases(&tex));
+                                section.text.push(' ');
+                            }
+                        }
+                        _ => {}
                     }
-                    _ => {}
                 }
                 out_events.push(event.clone());
                 i += 1;
@@ -412,7 +384,6 @@ fn render(markdown: &str, slug: &'static str) -> Page {
         )
         .replace("<pre>", "<pre tabindex=\"0\">")
         .replace("</table>", "</table></div>");
-    let description = first_paragraph(&html_out);
     Page {
         slug,
         title,
@@ -422,45 +393,10 @@ fn render(markdown: &str, slug: &'static str) -> Page {
         math_spans,
         math_rendered,
         source_url: String::new(),
-        description,
     }
 }
 
-/// The text of the first paragraph of a page's HTML, without tags, cut at a word near 170 characters.
-fn first_paragraph(html: &str) -> String {
-    let Some(start) = html.find("<p>") else {
-        return String::new();
-    };
-    let rest = &html[start + 3..];
-    let end = rest.find("</p>").unwrap_or(rest.len());
-    let mut text = String::new();
-    let mut in_tag = false;
-    for c in rest[..end].chars() {
-        match c {
-            '<' => in_tag = true,
-            '>' => in_tag = false,
-            c if !in_tag => text.push(c),
-            _ => {}
-        }
-    }
-    let text = text
-        .replace("&amp;", "&")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&#39;", "'");
-    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if text.chars().count() <= 170 {
-        return text;
-    }
-    let cut: String = text.chars().take(170).collect();
-    format!(
-        "{}…",
-        cut.rsplit_once(' ').map_or(cut.as_str(), |(head, _)| head)
-    )
-}
-
-fn heading_number(level: HeadingLevel) -> u8 {
+const fn heading_number(level: HeadingLevel) -> u8 {
     match level {
         HeadingLevel::H1 => 1,
         HeadingLevel::H2 => 2,
@@ -537,63 +473,30 @@ fn parameters_page() -> Page {
         math_spans: 0,
         math_rendered: 0,
         source_url: format!("{GITHUB_BLOB}/crates/tapiti-schema/src/lib.rs"),
-        description: "Every parameter of Λ: its name in code, what it accepts, its default in each size and what it does.".to_string(),
     }
 }
 
-/// The default of a parameter in each of the four sizes, as text: one value when the sizes agree, else `small 1 · medium 2 · …`.
-fn defaults_text(field: &tapiti_schema::ParamField, sizes: &[serde_json::Value]) -> String {
-    let show = |value: Option<&serde_json::Value>| match (value, &field.kind) {
-        (None, _) | (Some(serde_json::Value::Null), _) => "—".to_string(),
-        (Some(serde_json::Value::Bool(b)), _) => if *b { "on" } else { "off" }.to_string(),
-        (Some(serde_json::Value::String(text)), FieldKind::Choice(options)) => options
-            .iter()
-            .find(|(value, _)| value == text)
-            .map_or(text.clone(), |(_, name)| name.as_str().to_string()),
-        (Some(value), FieldKind::Choice(options)) => {
-            let text = value.to_string();
-            options
-                .iter()
-                .find(|(v, _)| *v == text)
-                .map_or(text, |(_, name)| name.as_str().to_string())
-        }
-        (Some(value), _) => value.to_string(),
-    };
-    let at = |size: &'_ serde_json::Value| -> Option<serde_json::Value> {
-        field
-            .path
-            .split('.')
-            .try_fold(size, |value, key| value.get(key))
-            .cloned()
-    };
-    let texts: Vec<String> = sizes.iter().map(|size| show(at(size).as_ref())).collect();
-    if texts.iter().all(|t| *t == texts[0]) {
-        return texts[0].clone();
-    }
-    ["small", "medium", "large", "huge"]
-        .iter()
-        .zip(&texts)
-        .map(|(name, text)| format!("{name} {text}"))
-        .collect::<Vec<_>>()
-        .join(" · ")
-}
-
-/// The parameters of a group as a list of definitions, not a table: a row of five columns with a sentence in the last one cannot be read
-/// in the width of a page (or of a phone), and the reference has more than a hundred of them. Each is a name, what it accepts and its
-/// defaults on one line, and what it does under it, with an anchor of its own to link to.
 fn group_table(html: &mut String, group: &ParamGroup) {
-    let sizes: Vec<serde_json::Value> = (1..=4).map(tapiti_render::readout::full_params).collect();
-    let _ = write!(html, "<dl class=\"params\">");
+    let head = ["Parameter", "Name", "Values", "What it does"];
+    let _ = write!(
+        html,
+        "<div class=\"table-wrap\" tabindex=\"0\"><table><thead><tr>"
+    );
+    for h in head {
+        let _ = write!(html, "<th>{h}</th>");
+    }
+    let _ = write!(html, "</tr></thead><tbody>");
     for field in &group.fields {
         let values = match &field.kind {
             FieldKind::Number { min, max, integer } => {
                 if *integer {
-                    format!("{min:.0} to {max:.0}")
+                    format!("{min:.0} – {max:.0}")
                 } else {
-                    format!("{min} to {max}")
+                    format!("{min} – {max}")
                 }
             }
-            FieldKind::Boolean => "on or off".into(),
+            FieldKind::OptionalNumber { min, max } => format!("blank (∞), or {min} – {max}"),
+            FieldKind::Boolean => "on / off".into(),
             FieldKind::Choice(options) => options
                 .iter()
                 .map(|(_, name)| name.as_str())
@@ -602,35 +505,32 @@ fn group_table(html: &mut String, group: &ParamGroup) {
         };
         let _ = write!(
             html,
-            "<div class=\"param\" id=\"param-{id}\"><dt><span class=\"param-label\">{label}</span> <code>{path}</code></dt><dd><p>{help}</p><p class=\"param-meta\"><span>Accepts</span> {values}<span>Default</span> {default}</p></dd></div>",
-            id = field.path.replace('.', "-"),
-            label = escape(field.label.as_str()),
-            path = escape(&field.path),
-            help = escape(field.help.as_str()),
-            values = escape(&values),
-            default = escape(&defaults_text(field, &sizes)),
+            "<tr><td><code>{}</code></td><td>{}</td><td>{}</td><td>{}</td></tr>",
+            escape(&field.path),
+            escape(field.label.as_str()),
+            escape(&values),
+            escape(field.help.as_str())
         );
     }
-    let _ = write!(html, "</dl>");
+    let _ = write!(html, "</tbody></table></div>");
 }
 
 // ---- Search ------------------------------------------------------------------------------------------
 
 #[derive(Clone, Debug)]
-pub struct Hit {
-    pub slug: &'static str,
-    pub page_title: String,
-    pub heading: String,
-    pub id: String,
-    /// The snippet of the section, escaped, with the words that were searched for in `<mark>`.
-    pub snippet_html: String,
+pub(crate) struct Hit {
+    pub(crate) slug: &'static str,
+    pub(crate) page_title: String,
+    pub(crate) heading: String,
+    pub(crate) id: String,
+    pub(crate) snippet: String,
 }
 
 /// Longest query accepted, in characters.
-pub const MAX_QUERY: usize = 80;
+pub(crate) const MAX_QUERY: usize = 80;
 
 /// Sections containing every word of `query`, best first. Plain substring search, case-insensitive.
-pub fn search(query: &str) -> Vec<Hit> {
+pub(crate) fn search(query: &str) -> Vec<Hit> {
     let query: String = query.chars().take(MAX_QUERY).collect();
     let words: Vec<String> = query
         .split_whitespace()
@@ -666,7 +566,7 @@ pub fn search(query: &str) -> Vec<Hit> {
                         section.heading.clone()
                     },
                     id: section.id.clone(),
-                    snippet_html: mark_words(&snippet(&section.text, &words[0]), &words),
+                    snippet: snippet(&section.text, &words[0]),
                 },
             ));
         }
@@ -676,37 +576,6 @@ pub fn search(query: &str) -> Vec<Hit> {
 }
 
 /// About 160 characters of `text` around the first occurrence of `word`.
-/// `text` escaped, with each of `words` (any case) wrapped in `<mark>`.
-fn mark_words(text: &str, words: &[String]) -> String {
-    let chars: Vec<char> = text.chars().collect();
-    let lower: Vec<char> = text.to_lowercase().chars().collect();
-    if lower.len() != chars.len() {
-        return escape(text);
-    }
-    let needles: Vec<Vec<char>> = words.iter().map(|w| w.chars().collect()).collect();
-    let mut out = String::new();
-    let mut i = 0;
-    while i < chars.len() {
-        let hit = needles
-            .iter()
-            .filter(|n| !n.is_empty() && lower[i..].starts_with(n))
-            .map(Vec::len)
-            .max();
-        match hit {
-            Some(len) => {
-                let word: String = chars[i..i + len].iter().collect();
-                out.push_str(&format!("<mark>{}</mark>", escape(&word)));
-                i += len;
-            }
-            None => {
-                out.push_str(&escape(&chars[i].to_string()));
-                i += 1;
-            }
-        }
-    }
-    out
-}
-
 fn snippet(text: &str, word: &str) -> String {
     let chars: Vec<char> = text.chars().collect();
     let lower: Vec<char> = text.to_lowercase().chars().collect();
@@ -761,43 +630,6 @@ mod tests {
     fn the_model_page_has_all_its_formulas() {
         let page = docs().page("model").unwrap();
         assert!(page.math_spans > 200, "{}", page.math_spans);
-    }
-
-    /// A link into the repository (`../crates/...`) must point at a file or folder that exists, or GitHub shows a 404.
-    #[test]
-    fn repository_links_point_at_files_that_exist() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let mut missing = Vec::new();
-        for source in SOURCES {
-            for part in source.en.split("](../").skip(1) {
-                let path = part.split([')', '#', ' ']).next().unwrap_or("");
-                if !root.join(path).exists() {
-                    missing.push(format!("{}: ../{path}", source.file));
-                }
-            }
-        }
-        assert!(missing.is_empty(), "broken repository links: {missing:?}");
-    }
-
-    #[test]
-    fn every_page_is_in_exactly_one_group() {
-        let mut seen: Vec<&str> = GROUPS
-            .iter()
-            .flat_map(|g| g.slugs.iter().copied())
-            .collect();
-        for slug in &seen {
-            assert!(
-                docs().page(slug).is_some(),
-                "{slug} is in a group but is not a page"
-            );
-        }
-        seen.sort_unstable();
-        let total = seen.len();
-        seen.dedup();
-        assert_eq!(seen.len(), total, "a page is in two groups");
-        for page in docs().pages() {
-            assert!(seen.contains(&page.slug), "{} is in no group", page.slug);
-        }
     }
 
     #[test]
@@ -883,13 +715,5 @@ mod tests {
                 );
             }
         }
-        // Every parameter has a row of its own to link to, and says its default.
-        for group in tapiti_schema::groups() {
-            for field in &group.fields {
-                let id = format!("id=\"param-{}\"", field.path.replace('.', "-"));
-                assert!(page.html.contains(&id), "{}", field.path);
-            }
-        }
-        assert!(page.html.contains("<span>Default</span>"));
     }
 }

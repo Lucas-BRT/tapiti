@@ -1,6 +1,19 @@
 //! The generator state and the moves that change it.
 
-use super::*;
+#[cfg(feature = "diagnostic-profile")]
+use super::Duration;
+use super::{
+    Action, AtomicBool, Axes, BTreeMap, Bounded, Cancel, Candidate, Changes, Edge, HashMap,
+    HashSet, Mulberry, Node, Opt, Ordering, Params, Port, Proximity, Rand, Room, SegRef,
+    SpatialHash, TOUCH, V, add, bounded, box_gap_raw, candidates_for_indexed, corridor_region,
+    cross, dir_of, dist, dot, exit_band, joint, len, mix_of, mul, pflat_min, pmap_min,
+    polyline_length, region_of, region_shape_within, region_within, regions_may_be_within, seg_dir,
+    segs_cross, shape_within, sub, trim_ends,
+};
+
+/// Rooms from which the proximity pairs are worth splitting over the threads.
+const MIN_PARALLEL_ROOMS: usize = 128;
+const RECENT_BLOCKERS: usize = 4;
 
 #[cfg(feature = "diagnostic-profile")]
 #[derive(Default)]
@@ -42,13 +55,6 @@ pub(super) struct Gen<'a> {
     /// `statics[i]` can never become a crossing: its doors are taken or it already touches two corridors (both only grow).
     pub(super) no_cross: Vec<AtomicBool>,
     pub(super) exit_room: usize,
-    pub(super) spine: Vec<usize>,
-    pub(super) reserved_rooms: HashSet<usize>,
-    /// The ring's rooms in order (entrance first), and the court inside it that stays empty.
-    /// The ground of a height layer that runs before the layout: a corridor must join heights its slope can climb.
-    pub(super) terrain: Option<crate::environment::Terrain>,
-    pub(super) ring: Vec<usize>,
-    pub(super) court: Option<(V, V)>,
     /// Broad phase over the regions of `statics`, to find the candidates near a corridor that changed.
     pub(super) static_index: SpatialHash,
     /// Broad phase over the rooms and, kept up to date by `add_edge`/`split_edge`, over the corridor regions (a superset after a rollback: callers re-test exactly).
@@ -56,7 +62,7 @@ pub(super) struct Gen<'a> {
     pub(super) edge_index: SpatialHash,
 }
 
-impl<'a> Gen<'a> {
+impl Gen<'_> {
     pub(super) fn pick_class(&mut self, ws: &[f64]) -> usize {
         let sum: f64 = ws.iter().sum();
         if sum <= 0.0 {
@@ -76,13 +82,21 @@ impl<'a> Gen<'a> {
         mix_of(self.p, &self.rooms, a, b)
     }
 
+    fn junction_factor(&self) -> f64 {
+        match self.p.junction {
+            None => 1.0,
+            Some(w) if !w.is_finite() || w <= 0.0 => 0.0,
+            Some(w) => w / (1.0 + w),
+        }
+    }
+
     pub(super) fn t_weight(&self) -> f64 {
         let baseline = if self.p.topology.requirements().min_hub_degree > 0 {
             0.15
         } else {
             0.0
         };
-        self.p.p_t.max(baseline)
+        self.p.p_t.max(baseline) * self.junction_factor()
     }
 
     pub(super) fn x_weight(&self) -> f64 {
@@ -91,42 +105,54 @@ impl<'a> Gen<'a> {
         } else {
             0.0
         };
-        self.p.p_x.max(baseline)
+        self.p.p_x.max(baseline) * self.junction_factor()
     }
 
     pub(super) fn proximity_pairs(&self, kind: Proximity, near: f64) -> Vec<[usize; 2]> {
-        let mut out = Vec::new();
+        if kind == Proximity::Delaunay {
+            return delaunay_pairs(&self.rooms);
+        }
         let d2 = |a: V, b: V| (a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2);
+        let center = |i: usize| self.rooms[i].center;
         let n = self.rooms.len();
-        for i in 0..n {
+        let blocks = |i: usize, j: usize, k: usize, dij: f64| {
+            if k == i || k == j {
+                return false;
+            }
+            let (ci, cj, ck) = (center(i), center(j), center(k));
+            if kind == Proximity::Rng {
+                d2(ci, ck).max(d2(cj, ck)) < dij
+            } else {
+                d2(ck, mul(add(ci, cj), 0.5)) < dij / 4.0
+            }
+        };
+        let ids: Vec<usize> = (0..n).collect();
+        pflat_min(&ids, MIN_PARALLEL_ROOMS, |&i| {
+            let mut out = Vec::new();
+            // A pair is out as soon as any room blocks it, so the order of the search does not matter. Neighbouring pairs tend to be
+            // blocked by the same rooms: trying the last blockers first spares almost every full scan.
+            let mut recent = [i; RECENT_BLOCKERS];
+            let mut oldest = 0;
             for j in (i + 1)..n {
-                let (ci, cj) = (self.rooms[i].center, self.rooms[j].center);
-                let dij = d2(ci, cj);
-                let mut ok = true;
+                let dij = d2(center(i), center(j));
                 if kind == Proximity::Near {
-                    ok = dij <= near * near;
-                } else {
-                    for (k, other) in self.rooms.iter().enumerate() {
-                        if !ok {
-                            break;
-                        }
-                        if k == i || k == j {
-                            continue;
-                        }
-                        let ck = other.center;
-                        ok = if kind == Proximity::Rng {
-                            !(d2(ci, ck).max(d2(cj, ck)) < dij)
-                        } else {
-                            !(d2(ck, mul(add(ci, cj), 0.5)) < dij / 4.0)
-                        };
+                    if dij <= near * near {
+                        out.push([i, j]);
                     }
+                    continue;
                 }
-                if ok {
+                if recent.iter().any(|&k| blocks(i, j, k, dij)) {
+                    continue;
+                }
+                if let Some(k) = (0..n).find(|&k| blocks(i, j, k, dij)) {
+                    recent[oldest] = k;
+                    oldest = (oldest + 1) % RECENT_BLOCKERS;
+                } else {
                     out.push([i, j]);
                 }
             }
-        }
-        out
+            out
+        })
     }
 
     /// Candidates for every pair in `pairs` not seen yet, worked out together: each depends only on the rooms, so they split over the threads.
@@ -141,7 +167,7 @@ impl<'a> Gen<'a> {
             .copied()
             .filter(|[a, b]| !self.cache.contains_key(&(*a, *b)))
             .collect();
-        missing.sort();
+        missing.sort_unstable();
         missing.dedup();
         let (p, rooms, cancel) = (self.p, &self.rooms, &self.cancel);
         let found = pmap_min(&missing, 8, |[a, b]| {
@@ -150,8 +176,8 @@ impl<'a> Gen<'a> {
             }
             candidates_for_indexed(p, rooms, *a, *b, 4, room_index)
         });
-        for ([a, b], c) in missing.into_iter().zip(found) {
-            self.cache.insert((a, b), c);
+        for (pair, c) in missing.into_iter().zip(found) {
+            self.cache.insert(pair.into(), c);
         }
     }
 
@@ -173,7 +199,6 @@ impl<'a> Gen<'a> {
             v,
             pts,
             ends,
-            stair: false,
             region,
         });
         self.edge_index.insert_region(id, &self.edges[id].region);
@@ -192,23 +217,16 @@ impl<'a> Gen<'a> {
 
     /// Whether a candidate fits what is already built (§7.4): free doors, and σ from every corridor.
     pub(super) fn fits_now(&self, c: &Candidate) -> bool {
-        if !self.port_free(&c.ports[0])
-            || !self.port_free(&c.ports[1])
-            || self.crosses_court(&c.pts)
-        {
+        if !self.port_free(&c.ports[0]) || !self.port_free(&c.ports[1]) {
             return false;
         }
-        if let Some(terrain) = &self.terrain {
-            let rise =
-                (terrain.at(self.rooms[c.a].center) - terrain.at(self.rooms[c.b].center)).abs();
-            let run = crate::environment::height::corridor_length(&c.pts);
-            if rise > self.p.environment.height.max_slope * run * (1.0 + 1e-9) {
-                return false;
-            }
-        }
-        self.edges
-            .iter()
-            .all(|e| !region_within(&c.region, &e.region, self.p.clear))
+        self.edge_index
+            .query_region(&c.region, self.p.clear)
+            .into_iter()
+            .all(|ei| {
+                ei >= self.edges.len()
+                    || !region_within(&c.region, &self.edges[ei].region, self.p.clear)
+            })
     }
 
     /// `fits_now` of `statics[ci]`, remembering a no for good.
@@ -228,7 +246,7 @@ impl<'a> Gen<'a> {
     }
 
     pub(super) fn locked_full(&self, r: usize) -> bool {
-        r == self.exit_room && self.degree(r) >= self.p.exit_doors as usize
+        r == self.exit_room && self.degree(r) >= usize::try_from(self.p.exit_doors).unwrap_or(0)
     }
 
     pub(super) fn weighted(&mut self, ws: &[f64]) -> Option<usize> {
@@ -272,7 +290,6 @@ impl<'a> Gen<'a> {
             v: old_v,
             pts: second,
             ends: [None, old_end],
-            stair: false,
             region: tail_region,
         });
         self.edge_index.insert_region(e, &self.edges[e].region);
@@ -291,7 +308,10 @@ impl<'a> Gen<'a> {
                     continue;
                 }
                 let sl = dist(a, b);
-                out[(k % 4) as usize].push(SegRef {
+                let Ok(axis) = usize::try_from(k % 4) else {
+                    continue;
+                };
+                out[axis].push(SegRef {
                     edge: e.id,
                     seg: s,
                     a,
@@ -318,7 +338,10 @@ impl<'a> Gen<'a> {
                     continue;
                 }
                 let sl = dist(a, b);
-                out[(k % 4) as usize].push(SegRef {
+                let Ok(axis) = usize::try_from(k % 4) else {
+                    continue;
+                };
+                out[axis].push(SegRef {
                     edge: e.id,
                     seg: s,
                     a,
@@ -338,6 +361,12 @@ impl<'a> Gen<'a> {
     }
 
     /// T (§4.3): a straight arm from a free door of a room to a perpendicular corridor segment, met away from its ends.
+    #[expect(
+        clippy::too_many_lines,
+        clippy::many_single_char_names,
+        clippy::cast_sign_loss,
+        reason = "T-junction arm geometry checks across room ports and perpendicular corridor segments"
+    )]
     pub(super) fn branches_of(
         &self,
         r: &Room,
@@ -349,7 +378,7 @@ impl<'a> Gen<'a> {
         // Two junctions on one corridor with arms on opposite sides keep σ between the arms only if they are w + σ apart.
         let margin = (pr.width / 2.0 + pr.seg).max(pr.width + pr.clear);
         {
-            if !r.alive || self.locked_full(r.id) {
+            if !r.alive || r.leaf || self.locked_full(r.id) {
                 return out;
             }
             // An arm is perpendicular to its segment, so where it meets the segment (`along`) is the door's own position along it:
@@ -445,6 +474,9 @@ impl<'a> Gen<'a> {
                                         )
                                 });
                         }
+                        if ok && !pr.constraints.forbidden_zones.is_empty() {
+                            ok = !pr.constraints.region_hits_forbidden(&arm_full, pr.clear);
+                        }
                         if !ok {
                             continue;
                         }
@@ -493,7 +525,7 @@ impl<'a> Gen<'a> {
                             .product();
                         let cost = pr.cost_len * t + pr.cost_bend;
                         out.push(Opt {
-                            weight: self.t_weight() * mix_w * (-cost).det_exp(),
+                            weight: self.t_weight() * mix_w * (-cost).exp(),
                             act: Action::Branch {
                                 room: r.id,
                                 port_i: pi,
@@ -510,12 +542,19 @@ impl<'a> Gen<'a> {
     }
 
     /// X (§4.3): candidate `ci` crosses exactly one corridor, at right angles, away from both segments' ends: the crossing becomes a junction.
+    #[expect(
+        clippy::many_single_char_names,
+        reason = "X-crossing segment endpoints and parameters (c, e, i, s, a, b, p, q, t, h)"
+    )]
     pub(super) fn crossing(&self, ci: usize) -> Option<Action> {
         let pr = self.p;
         let c = &self.statics[ci];
         let hit: Vec<&Edge> = self
-            .edges
-            .iter()
+            .edge_index
+            .query_region(&c.region, pr.clear)
+            .into_iter()
+            .filter(|&ei| ei < self.edges.len())
+            .map(|ei| &self.edges[ei])
             .filter(|e| region_within(&c.region, &e.region, pr.clear))
             .collect();
         if hit.len() != 1 {
@@ -628,7 +667,7 @@ impl<'a> Gen<'a> {
         }
     }
 
-    pub(super) fn branch_key(opt: &Opt) -> Option<(usize, usize, usize, usize)> {
+    pub(super) const fn branch_key(opt: &Opt) -> Option<(usize, usize, usize, usize)> {
         match opt.act {
             Action::Branch {
                 room,
@@ -695,35 +734,55 @@ impl<'a> Gen<'a> {
 
     /// Update only options whose ports or nearby geometry could have changed.
     pub(super) fn refresh_option_cache(&mut self, changes: &Changes) {
-        let mut dirty = vec![false; self.statics.len()];
+        self.refresh_option_cache_tracking(changes, None, None);
+    }
+
+    /// Same as [`Self::refresh_option_cache`], optionally recording updated static indices
+    /// and branch keys for callers maintaining a lazy max-heap (e.g. `β_max`).
+    pub(super) fn refresh_option_cache_tracking(
+        &mut self,
+        changes: &Changes,
+        dirty_statics: Option<&mut Vec<usize>>,
+        dirty_branches: Option<&mut Vec<(usize, usize, usize, usize)>>,
+    ) {
+        self.refresh_static_options(changes, dirty_statics);
+        if self.t_weight() > 0.0 {
+            self.drop_stale_branches(changes);
+            self.add_new_branches(changes, dirty_branches);
+        }
+    }
+
+    fn refresh_static_options(
+        &mut self,
+        changes: &Changes,
+        mut dirty_statics: Option<&mut Vec<usize>>,
+    ) {
+        let mut dirty_ids: Vec<usize> = Vec::new();
         for &room in &changes.rooms {
-            for &ci in &self.candidates_by_room[room] {
-                dirty[ci] = true;
-            }
+            dirty_ids.extend_from_slice(&self.candidates_by_room[room]);
         }
         for &edge in &changes.edges {
             let region = &self.edges[edge].region;
             for ci in self.static_index.query_region(region, self.p.clear) {
-                if !dirty[ci]
-                    && regions_may_be_within(&self.statics[ci].region, region, self.p.clear)
-                {
-                    dirty[ci] = true;
+                if regions_may_be_within(&self.statics[ci].region, region, self.p.clear) {
+                    dirty_ids.push(ci);
                 }
             }
         }
-        let dirty_ids: Vec<usize> = dirty
-            .iter()
-            .enumerate()
-            .filter_map(|(ci, yes)| yes.then_some(ci))
-            .collect();
+        dirty_ids.sort_unstable();
+        dirty_ids.dedup();
         let refreshed = pmap_min(&dirty_ids, 128, |&ci| (ci, self.static_option(ci)));
         for (ci, opt) in refreshed {
+            if let Some(out) = dirty_statics.as_deref_mut()
+                && opt.is_some()
+            {
+                out.push(ci);
+            }
             self.static_opts[ci] = opt;
         }
+    }
 
-        if self.t_weight() <= 0.0 {
-            return;
-        }
+    fn drop_stale_branches(&mut self, changes: &Changes) {
         let changed_edges: HashSet<usize> = changes.edges.iter().copied().collect();
         let changed_rooms: HashSet<usize> = changes.rooms.iter().copied().collect();
         let mut remove = Vec::new();
@@ -757,6 +816,13 @@ impl<'a> Gen<'a> {
         for key in remove {
             self.branch_opts.remove(&key);
         }
+    }
+
+    fn add_new_branches(
+        &mut self,
+        changes: &Changes,
+        mut dirty_branches: Option<&mut Vec<(usize, usize, usize, usize)>>,
+    ) {
         let axes = self.axes_for_edges(&changes.edges);
         let segment_count: usize = axes.iter().map(Vec::len).sum();
         let estimated_work = self
@@ -764,17 +830,46 @@ impl<'a> Gen<'a> {
             .len()
             .saturating_mul(segment_count)
             .saturating_mul(8);
+        let mut segs: Vec<&SegRef> = Vec::new();
+        for axis in &axes {
+            segs.extend(axis.iter());
+        }
         let new_branches = if estimated_work >= 4096 {
             // `axes` holds only the segments of `changes.edges`, so no edge filter is needed.
-            pflat_min(&self.rooms, 64, |r| self.branches_of(r, &axes, None))
+            pflat_min(&self.rooms, 64, |r| {
+                if !r.alive || r.leaf || self.locked_full(r.id) {
+                    return Vec::new();
+                }
+                self.branches_of(r, &axes, None)
+            })
         } else {
-            self.rooms
-                .iter()
-                .flat_map(|r| self.branches_of(r, &axes, None))
-                .collect()
+            let mut out = Vec::new();
+            for r in &self.rooms {
+                if !r.alive || r.leaf || self.locked_full(r.id) {
+                    continue;
+                }
+                let margin = (self.p.width / 2.0 + self.p.seg).max(self.p.width + self.p.clear);
+                let [b0, b1] = [r.bounds.lo, r.bounds.hi];
+                let near = segs.iter().any(|sr| {
+                    let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+                    for c in [b0, [b1[0], b0[1]], [b0[0], b1[1]], b1] {
+                        let d = dot(sub(c, sr.a), sr.ds);
+                        lo = lo.min(d);
+                        hi = hi.max(d);
+                    }
+                    hi >= margin - 1e-3 && lo <= sr.sl - margin + 1e-3
+                });
+                if near {
+                    out.extend(self.branches_of(r, &axes, None));
+                }
+            }
+            out
         };
         for opts in new_branches {
             if let Some(key) = Self::branch_key(&opts) {
+                if let Some(out) = dirty_branches.as_deref_mut() {
+                    out.push(key);
+                }
                 self.branch_opts.insert(key, opts);
             }
         }
@@ -784,16 +879,6 @@ impl<'a> Gen<'a> {
     pub(super) fn options(&self) -> Vec<Opt> {
         let mut out: Vec<Opt> = self.static_opts.iter().filter_map(|opt| *opt).collect();
         out.extend(self.branch_opts.values().copied());
-        if !self.spine.is_empty() {
-            // Planned wings retain their own entrance and return; extra junctions would erase that structure.
-            out.retain(|opt| match opt.act {
-                Action::Add(ci) => {
-                    let c = &self.statics[ci];
-                    !self.reserved_rooms.contains(&c.a) && !self.reserved_rooms.contains(&c.b)
-                }
-                _ => false,
-            });
-        }
         out
     }
 
@@ -848,4 +933,110 @@ impl<'a> Gen<'a> {
         };
         Changes { edges, rooms }
     }
+}
+
+/// Deterministic 2D Bowyer-Watson Delaunay triangulation of room centers.
+///
+/// Uses a tiny deterministic coordinate jitter (1e-7 of span) solely inside the circumcircle
+/// test so regular grids with co-circular 4-tuples or collinear rooms stay in general position
+/// without moving any room geometry.
+#[expect(
+    clippy::cast_precision_loss,
+    clippy::manual_midpoint,
+    reason = "deterministic index hashing and plain +, -, *, / float arithmetic across platforms"
+)]
+fn delaunay_pairs(rooms: &[Room]) -> Vec<[usize; 2]> {
+    let n = rooms.len();
+    if n < 2 {
+        return Vec::new();
+    }
+    if n == 2 {
+        return vec![[0, 1]];
+    }
+    let (mut min_x, mut min_y) = (f64::INFINITY, f64::INFINITY);
+    let (mut max_x, mut max_y) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
+    for r in rooms {
+        min_x = min_x.min(r.center[0]);
+        min_y = min_y.min(r.center[1]);
+        max_x = max_x.max(r.center[0]);
+        max_y = max_y.max(r.center[1]);
+    }
+    let span = (max_x - min_x).max(max_y - min_y).max(1.0);
+    let jitter = span * 1e-7;
+    let mut pts: Vec<V> = Vec::with_capacity(n + 3);
+    for (i, r) in rooms.iter().enumerate() {
+        let h1 = ((i.wrapping_mul(2_654_435_761) ^ 0x9e37_79b9) & 0xffff) as f64 / 65536.0 - 0.5;
+        let h2 = ((i.wrapping_mul(2_246_822_519) ^ 0x85eb_ca6b) & 0xffff) as f64 / 65536.0 - 0.5;
+        pts.push([r.center[0] + h1 * jitter, r.center[1] + h2 * jitter]);
+    }
+    let cx = (min_x + max_x) / 2.0;
+    let cy = (min_y + max_y) / 2.0;
+    pts.push([cx - 20.0 * span, cy - 10.0 * span]);
+    pts.push([cx + 20.0 * span, cy - 10.0 * span]);
+    pts.push([cx, cy + 25.0 * span]);
+
+    let orient = |a: V, b: V, c: V| (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+    let in_circle = |a: V, b: V, c: V, p: V| {
+        let (ax, ay) = (a[0] - p[0], a[1] - p[1]);
+        let (bx, by) = (b[0] - p[0], b[1] - p[1]);
+        let (cx, cy) = (c[0] - p[0], c[1] - p[1]);
+        let al = ax * ax + ay * ay;
+        let bl = bx * bx + by * by;
+        let cl = cx * cx + cy * cy;
+        let det = ax * (by * cl - bl * cy) - ay * (bx * cl - bl * cx) + al * (bx * cy - by * cx);
+        if orient(a, b, c) >= 0.0 {
+            det > 0.0
+        } else {
+            det < 0.0
+        }
+    };
+
+    let mut tris: Vec<[usize; 3]> = vec![[n, n + 1, n + 2]];
+    for p_idx in 0..n {
+        let p = pts[p_idx];
+        let mut bad = Vec::new();
+        let mut keep = Vec::with_capacity(tris.len());
+        for t in tris {
+            if in_circle(pts[t[0]], pts[t[1]], pts[t[2]], p) {
+                bad.push(t);
+            } else {
+                keep.push(t);
+            }
+        }
+        let mut boundary: Vec<(usize, usize)> = Vec::new();
+        for t in &bad {
+            for edge in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+                if let Some(pos) = boundary
+                    .iter()
+                    .position(|&(u, v)| u == edge.1 && v == edge.0)
+                {
+                    boundary.swap_remove(pos);
+                } else {
+                    boundary.push(edge);
+                }
+            }
+        }
+        for (u, v) in boundary {
+            if orient(pts[u], pts[v], p) >= 0.0 {
+                keep.push([u, v, p_idx]);
+            } else {
+                keep.push([v, u, p_idx]);
+            }
+        }
+        tris = keep;
+    }
+
+    let mut pairs: Vec<[usize; 2]> = Vec::new();
+    for t in tris {
+        if t[0] >= n || t[1] >= n || t[2] >= n {
+            continue;
+        }
+        for [u, v] in [[t[0], t[1]], [t[1], t[2]], [t[2], t[0]]] {
+            let pair = if u < v { [u, v] } else { [v, u] };
+            pairs.push(pair);
+        }
+    }
+    pairs.sort_unstable();
+    pairs.dedup();
+    pairs
 }

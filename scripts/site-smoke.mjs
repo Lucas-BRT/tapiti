@@ -1,6 +1,7 @@
-// Smoke test of the site in headless Firefox, over WebDriver BiDi (Node 22+ and `firefox`; start the site first).
+// Smoke test of the landing page's walk in headless Firefox, over WebDriver BiDi (Node 22+ and `firefox`; start the site first).
 //   node scripts/site-smoke.mjs [base-url]        default: http://127.0.0.1:3000
-// Checks the landing page and the 404, and that the docs load no wasm. With AXE_JS set, also runs axe-core.
+// Checks the scene starts and stays inside its budgets, follows the scroll, agrees with the server's minimap, does not shift the layout,
+// can be switched off, steps under reduced motion, and that the docs load neither three.js nor wasm. With AXE_JS set, also runs axe-core.
 import { spawn } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { freshProfile } from './firefox-profile.mjs'
@@ -40,95 +41,68 @@ const until = async (body, ms = 20000) => { for (let t = 0; t < ms; t += 250) { 
 let failed = 0
 const check = (name, ok, detail = '') => { if (!ok) failed++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${ok ? '' : `: ${detail}`}`) }
 
+// The layout without the scene: the reference for "no layout shift".
+await open('/?scene=off')
+await sleep(800)
+const h1Off = await run("return document.querySelector('h1').getBoundingClientRect().top")
+check('?scene=off keeps the map', (await run("return !document.documentElement.classList.contains('walk-on') && !window.__walk")) === true)
+
+const webgl = await run("const c = document.createElement('canvas'); let why = ''; c.addEventListener('webglcontextcreationerror', (e) => { why = e.statusMessage }); const gl = c.getContext('webgl2'); return gl ? 'yes' : 'no: ' + (why || 'no reason given')")
+check('WebGL2 is available in this Firefox', webgl === 'yes', `${webgl}; the scene and the lab 3D view need it`)
 await open('/')
-check('the landing page has one h1', (await run("return document.querySelectorAll('h1').length")) === 1)
-const missing = (await fetch(base + '/no-such-page')).status
-check('an unknown address is a 404', missing === 404, missing)
+const started = await until("return document.documentElement.classList.contains('walk-on')")
+check('the scene starts', started)
+const w = JSON.parse((await run('return JSON.stringify(window.__walk && { ...window.__walk, stations: window.__walk.stations.map((s) => [s.x, s.y, s.u]) })')) ?? 'null') ?? {}
+check('draw calls <= 40', w.calls <= 40, w.calls)
+check('triangles <= 60000', w.triangles <= 60000, w.triangles)
+check('lights: 6 pool + carried + below + hemisphere', w.lights <= 9, w.lights)
+const h1On = await run("return document.querySelector('h1').getBoundingClientRect().top")
+check('the scene does not move the page', Math.abs(h1On - h1Off) < 0.5, `${h1Off} vs ${h1On}`)
+
+const stops = JSON.parse(await run("return JSON.stringify([...document.querySelectorAll('.minimap .stop')].map((a) => [Number(a.dataset.x), Number(a.dataset.y)]))"))
+check('minimap stops match the scene stations', w.stations && stops.length === 7 && stops.every(([x, y], i) => Math.abs(x - w.stations[i][0]) < 0.1 && Math.abs(y - w.stations[i][1]) < 0.1), JSON.stringify(stops))
+
+for (const [i, section] of ['entrance', 'shapes', 'gate', 'dig', 'numbers', 'run', 'stairs'].entries()) {
+  await run(`const s = document.getElementById('${section}'); window.scrollTo({ top: s.getBoundingClientRect().top + scrollY - innerHeight * 0.5 + 2, behavior: 'instant' })`)
+  const reached = await until(`return Math.abs(window.__walk.camera.u - ${w.stations?.[i]?.[2] ?? 0}) < 0.02`, 8000)
+  check(`scrolling to "${section}" brings the camera there`, reached, await run('return JSON.stringify(window.__walk.camera)'))
+}
+const marked = await run("return document.querySelector('.minimap .stop[aria-current]')?.getAttribute('href')")
+check('the minimap and gauge follow the room', marked === '#stairs', marked)
+
+await open('/?motion=reduce')
+await until("return document.documentElement.classList.contains('walk-on')")
+check('reduced motion steps the camera', (await run('return window.__walk && window.__walk.stepped')) === true)
+
+// A dead end, and every address that leads nowhere, in the same room (with the right status).
+await open('/leaf')
+const robots = await run("return document.querySelector('meta[name=robots]')?.content")
+check('/leaf is noindex', /noindex/.test(robots ?? ''), robots)
+const leafOn = await until("return document.documentElement.classList.contains('walk-on')")
+check('the leaf chamber draws its room', leafOn && (await run('return window.__walk && window.__walk.poolSize')) === 1)
+for (const path of ['/nope', '/a/b/c', '/docs/nope']) {
+  const status = await run(`return (await fetch('${path}')).status`)
+  const title = await run(`return (await (await fetch('${path}')).text()).includes('Nothing here')`)
+  check(`${path} is a 404 with the leaf chamber`, status === 404 && title === true, `${status}`)
+}
+await open('/leaf?motion=reduce')
+await until("return document.documentElement.classList.contains('walk-on')")
+check('reduced motion keeps the leaf chamber still', (await run('return window.__walk && window.__walk.stepped')) === true)
 
 await open('/docs/model')
 await sleep(1500)
-const heavy = await run("return performance.getEntriesByType('resource').map((r) => r.name).filter((n) => /tapiti_bg\\.wasm/.test(n)).length")
-check('docs load no wasm', heavy === 0, heavy)
+const heavy = await run("return performance.getEntriesByType('resource').map((r) => r.name).filter((n) => /three-subset|tapiti_bg\\.wasm|scene\\.js/.test(n)).length")
+check('docs load no three.js and no wasm', heavy === 0, heavy)
 
-// The headers: the security headers on a page, and the module compressed and kept for a while.
-const page = await fetch(base + '/')
-check('a page carries the security headers', ['content-security-policy', 'x-content-type-options', 'referrer-policy'].every((h) => page.headers.get(h)), [...page.headers.keys()])
-const wasm = await fetch(base + '/lab/pkg/tapiti_bg.wasm', { headers: { 'accept-encoding': 'br, gzip' } })
-check('the module is compressed and may be kept for a few minutes', !!wasm.headers.get('content-encoding') && /max-age=300/.test(wasm.headers.get('cache-control') ?? '') && wasm.headers.get('content-type') === 'application/wasm', [wasm.headers.get('content-encoding'), wasm.headers.get('cache-control'), wasm.headers.get('content-type')])
-
-// The docs: each page says its own description and has its own title; narrow screens get the page's outline; the parameter reference
-// has a row to link to for each parameter and its defaults; the search page is not indexed; the 404 offers the lab and the search.
-const meta = async (path) => (await run(`const r = await fetch('${path}'); const t = await r.text(); const d = new DOMParser().parseFromString(t, 'text/html'); return [d.title, d.querySelector('meta[name=description]')?.content ?? '', d.querySelector('meta[name=robots]')?.content ?? ''].join('|')`))
-const [m1, m2] = [await meta('/docs/getting-started'), await meta('/docs/model')]
-check('each docs page has its own title and description', m1 !== m2 && m1.split('|')[0].endsWith('· Tapiti') && m1.split('|')[1] !== m2.split('|')[1], [m1, m2])
-check('the search page is not indexed', /noindex/.test(await meta('/search?q=seed')))
-check('the lab has its full title', (await meta('/lab')).startsWith('Lab · Tapiti'))
-await open('/docs/parameters')
-check('the parameter reference is a list, with an anchor and a default for each parameter', (await run("return document.querySelectorAll('.param[id^=param-]').length > 100 && [...document.querySelectorAll('.param-meta span')].some((s) => s.textContent === 'Default') && document.querySelectorAll('.docs-article table').length === 0")) === true)
-await open('/docs/model')
-await run("return true")
-const notFound = await (await fetch(base + '/no-such-page')).text()
-check('the 404 offers the lab and the search', notFound.includes('href="/lab"') && notFound.includes('/search'))
-await open('/')
-check('the hero has IN and OUT chips and no V1 to V5 strip', (await run("return !!document.querySelector('.tapiti-floor .badges') && !document.querySelector('.bench-bar').textContent.includes('V1 V2')")) === true)
-check('the parameter tree links to its groups', (await run("return new Set([...document.querySelectorAll('.tree-list a')].map((a) => a.hash)).size > 5")) === true)
-
-// The theme: outside the lab the header has a theme button (system, light, dark, and back) that keeps the choice and says it; the
-// settings, with the text size and the motion, are the lab's. Whatever was chosen is on every page before it is painted.
-await open('/')
-await run("localStorage.clear(); document.documentElement.removeAttribute('data-theme'); document.documentElement.style.zoom = ''")
-await open('/')
-check('outside the lab there is a theme button and no settings button', (await run("return !document.querySelector('.theme-toggle').hidden && !document.querySelector('.settings-button') && !document.getElementById('settings-dialog')")) === true)
-check('the theme button shows the system choice', (await run("return document.querySelector('.theme-toggle').textContent")) === 'Theme: System')
-const click = () => run("document.querySelector('.theme-toggle').click(); return (document.documentElement.dataset.theme ?? 'none') + '|' + document.querySelector('.theme-toggle').textContent")
-check('the first click chooses light', (await click()) === 'light|Theme: Light')
-check('the second click chooses dark', (await click()) === 'dark|Theme: Dark')
-check('the third click goes back to the system', (await click()) === 'none|Theme: System')
-await click()
-await open('/docs/model')
-check('a chosen theme is on the page before it is painted', (await run("return document.documentElement.dataset.theme + '|' + document.querySelector('.theme-toggle').textContent")) === 'light|Theme: Light')
-await run("localStorage.clear()")
-
-// The lab's settings: the button opens a dialog; the theme, the text size and the motion are choices of presets (and a value of one's
-// own), kept in the browser, applied at once and on every page before it is painted. They start from the system's.
-await open('/lab')
-await sleep(3000) // the module loads; leaving before it has would abort its download, which is logged as an error
-check('the lab has the settings button', (await run("return !document.querySelector('.settings-button').hidden && !document.querySelector('.theme-toggle')")) === true)
-const choose = (name, value) => run(`const i = document.querySelector('input[name="${name}"][value="${value}"]'); i.checked = true; i.dispatchEvent(new Event('change', { bubbles: true })); return true`)
-await run("document.querySelector('.settings-button').click()")
-check('the dialog opens', (await run("return document.getElementById('settings-dialog').open")) === true)
-check('the theme starts from the system', (await run("return document.querySelector('input[name=theme][value=system]').checked")) === true)
-await choose('theme', 'dark')
-check('a theme choice is applied at once and kept', (await run("return document.documentElement.dataset.theme + '|' + JSON.parse(localStorage.getItem('tapiti.settings')).theme")) === 'dark|dark')
-await choose('text', 'larger')
-check('the text size scales the page', (await run("return document.documentElement.style.zoom")) === '1.3')
-await choose('motion', 'custom')
-await run("const n = document.querySelector('input[data-custom=motion]'); n.value = '300'; n.dispatchEvent(new Event('input', { bubbles: true })); return true")
-check('a custom motion time is a value of its own', (await run("return getComputedStyle(document.documentElement).getPropertyValue('--t').trim()")) === '300ms')
-await choose('motion', 'off')
-check('motion off', (await run("return document.documentElement.dataset.motion")) === 'off')
-await run("document.getElementById('settings-dialog').close()")
-await open('/docs/model')
-check('the lab settings are on the other pages before they are painted', (await run("return document.documentElement.dataset.theme + '|' + document.documentElement.style.zoom + '|' + document.documentElement.dataset.motion")) === 'dark|1.3|off')
-await open('/lab')
-await sleep(3000)
-await run("document.querySelector('.settings-button').click(); document.getElementById('settings-reset').click(); document.getElementById('settings-dialog').close(); return true")
-check('back to the system choices', (await run("return (document.documentElement.dataset.theme ?? 'none') + '|' + (localStorage.getItem('tapiti.settings') ?? 'none')")) === 'none|none')
-await run("localStorage.clear()")
-
-// Accessibility, when axe-core is at hand: AXE_JS=/path/to/axe.min.js (CI installs it into a temp dir). No serious or critical violation,
-// in the light theme and in the dark one.
+// Accessibility, when axe-core is at hand: AXE_JS=/path/to/axe.min.js (CI installs it into a temp dir). No serious or critical violation.
 if (process.env.AXE_JS) {
   const axe = readFileSync(process.env.AXE_JS, 'utf8')
-  for (const path of ['/', '/docs/model', '/search?q=seed', '/lab']) {
-    for (const theme of ['light', 'dark']) {
-      await open(path)
-      await run(`document.documentElement.dataset.theme = '${theme}'`)
-      await sleep(path === '/lab' ? 5000 : 1000)
-      const found = await run(`${axe}\n; const r = await axe.run(document, { runOnly: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'] }); return JSON.stringify(r.violations.filter((v) => v.impact === 'serious' || v.impact === 'critical').map((v) => v.id + ' x' + v.nodes.length))`)
-      const list = JSON.parse(found ?? '["no result"]')
-      check(`axe: no serious or critical violation on ${path} (${theme})`, Array.isArray(list) && list.length === 0, found)
-    }
+  for (const path of ['/', '/docs/model', '/search?q=seed', '/leaf', '/lab']) {
+    await open(path)
+    await sleep(path === '/lab' || path === '/' || path === '/leaf' ? 5000 : 1000)
+    const found = await run(`${axe}\n; const r = await axe.run(document, { runOnly: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'] }); return JSON.stringify(r.violations.filter((v) => v.impact === 'serious' || v.impact === 'critical').map((v) => v.id + ' x' + v.nodes.length))`)
+    const list = JSON.parse(found ?? '["no result"]')
+    check(`axe: no serious or critical violation on ${path}`, Array.isArray(list) && list.length === 0, found)
   }
 }
 

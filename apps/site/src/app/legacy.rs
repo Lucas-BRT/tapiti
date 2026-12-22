@@ -20,18 +20,15 @@ fn flat(path: &str, query: Option<&str>) -> Option<String> {
     if !rest.starts_with('/') || rest.starts_with("//") || rest.contains('\\') {
         return None;
     }
-    Some(match query {
-        Some(query) => format!("{rest}?{query}"),
-        None => rest.to_string(),
-    })
+    Some(query.map_or_else(|| rest.to_string(), |query| format!("{rest}?{query}")))
 }
 
 fn moved(cx: &Cx) -> Result<()> {
     let uri = uri(cx);
-    match flat(uri.path(), uri.query()) {
-        Some(target) => Err(redirect_permanent(target).into()),
-        None => Err(not_found().into()),
-    }
+    flat(uri.path(), uri.query()).map_or_else(
+        || Err(not_found().into()),
+        |target| Err(redirect_permanent(target).into()),
+    )
 }
 
 #[route(GET "/en")]

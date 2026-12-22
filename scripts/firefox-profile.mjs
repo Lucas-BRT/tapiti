@@ -1,11 +1,16 @@
-// A fresh, empty Firefox profile for the headless checks.
+// A fresh Firefox profile for the headless checks. A CI runner has no GPU, so WebGL2 (the landing walk, the lab's 3D view) is allowed on
+// Mesa's software rasterizer: Firefox blocks software renderers by default.
 import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-// SCHEME=dark or SCHEME=light makes the pages see that colour scheme (the site follows prefers-color-scheme), whatever the system says.
-const SCHEMES = { dark: 0, light: 1 }
-const PREFS = process.env.SCHEME in SCHEMES ? [['layout.css.prefers-color-scheme.content-override', SCHEMES[process.env.SCHEME]]] : []
+const PREFS = [
+  ['webgl.disabled', false],
+  ['webgl.enable-webgl2', true],
+  ['webgl.force-enabled', true],
+  ['webgl.forbid-software', false],
+  ['gfx.webrender.software', true],
+]
 
 export const freshProfile = (name) => {
   const dir = mkdtempSync(join(tmpdir(), `tapiti-${name}-`))

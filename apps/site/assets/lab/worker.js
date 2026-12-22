@@ -1,20 +1,33 @@
-// One worker of the lab's pool: its own instance of the module (own memory and allocator). It is asked for slices of a batch, or for one
-// floor (the page keeps drawing while it is made). The module lives at a fixed path, outside the hashed assets, because the glue finds
-// its `.wasm` next to itself.
-import init, { bench, stage_json } from '/lab/pkg/tapiti.js'
+// Dedicated Web Worker running `tapiti-wasm` (`tapiti_worker.wasm`) off the UI thread.
+// Handles floor generation, multi-floor campaigns, Seed Explorer batches, and benchmarks.
+
+import init, {
+  stage_json,
+  campaign_json,
+  explore_floors_json,
+  bench,
+} from '/lab/pkg/tapiti.js'
 
 const ready = init()
 
 self.onmessage = async ({ data }) => {
-  await ready
-  if (data.type === 'stage') {
-    try {
-      self.postMessage({ id: data.id, json: stage_json(data.seed, data.params) })
-    } catch (error) {
-      self.postMessage({ id: data.id, error: String(error?.message ?? error) })
+  const { kind, id } = data
+  try {
+    await ready
+    if (kind === 'generate') {
+      const payload = stage_json(data.seed, data.paramsJson)
+      self.postMessage({ kind, id, payload })
+    } else if (kind === 'campaign') {
+      const payload = campaign_json(data.seed, data.paramsJson)
+      self.postMessage({ kind, id, payload })
+    } else if (kind === 'explore_floors') {
+      const payload = explore_floors_json(data.paramsJson, data.from, data.count)
+      self.postMessage({ kind, id, payload })
+    } else if (kind === 'bench') {
+      const payload = bench(data.size, data.from, data.count)
+      self.postMessage({ kind, id, payload })
     }
-    return
+  } catch (error) {
+    self.postMessage({ kind, id, error: String(error) })
   }
-  const { id, size, from, count } = data
-  self.postMessage({ id, ...JSON.parse(bench(size, from, count)) })
 }

@@ -1,9 +1,18 @@
 //! §7.5.1 The spanning tree: Prim from the start, weighted by ω; the proximity graph relaxed when it gets stuck.
 
-use super::*;
+use super::{
+    BTreeSet, Candidate, Gen, GenerationEvent, HashSet, Layout, Proximity, SpatialHash, pmap_min,
+    report_progress,
+};
+#[cfg(feature = "diagnostic-profile")]
+use super::{Instant, state::TreeDiagnostics};
 
 /// Joins every room reachable from `start_room` to the floor with corridors, one cheapest valid corridor at a time.
 /// Rooms no corridor reaches are switched off (`alive = false`).
+#[expect(
+    clippy::too_many_lines,
+    reason = "Prim spanning-tree loop maintains localized frontier invalidation and diagnostic hooks"
+)]
 pub(super) fn span_tree(
     g: &mut Gen<'_>,
     order: &[Proximity],
@@ -18,7 +27,7 @@ pub(super) fn span_tree(
     let mut near = p.near.max(0.0);
     let mut pairs = g.proximity_pairs(order[0], near);
     let mut in_tree: HashSet<usize> = HashSet::from([start_room]);
-    if p.layout.places_freely() {
+    if p.layout == Layout::Growth {
         // The growth already joined every room to its parent: the tree phase has nothing left to do.
         in_tree.extend(0..g.rooms.len());
     }
@@ -163,12 +172,10 @@ pub(super) fn span_tree(
                     mark_affected(ci);
                 }
             }
-            for ci in flat_spatial
-                .as_ref()
-                .unwrap()
-                .query_region(&g.edges[edge].region, p.clear)
-            {
-                mark_affected(ci);
+            if let Some(spatial) = flat_spatial.as_ref() {
+                for ci in spatial.query_region(&g.edges[edge].region, p.clear) {
+                    mark_affected(ci);
+                }
             }
             for ci in affected {
                 if state[ci] == 1 {
@@ -264,7 +271,7 @@ pub(super) fn span_tree(
             frontier.clear();
             flat_spatial = None;
         } else {
-            for r in g.rooms.iter_mut() {
+            for r in &mut g.rooms {
                 if !in_tree.contains(&r.id) {
                     r.alive = false;
                 }
