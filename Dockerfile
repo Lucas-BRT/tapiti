@@ -46,7 +46,7 @@ COPY . .
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked scripts/build-wasm.sh
 
 # ---- runtime ---------------------------------------------------------------------------------------------
-FROM debian:bookworm-20261104-slim AS runtime
+FROM debian:bookworm-20261218-slim AS runtime
 WORKDIR /app
 RUN useradd --system --no-create-home --uid 10001 tapiti
 COPY --from=site-build /app/target/website/tapiti-site ./tapiti-site
