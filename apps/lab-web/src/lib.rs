@@ -36,6 +36,16 @@ mod wasm_entry {
         static LIVE: RefCell<LiveApp> = RefCell::new(LiveApp::default());
     }
 
+    /// GPUI types through a hidden `<textarea>` that it adds to the body without a name; screen readers need one.
+    fn label_text_input() {
+        let Some(document) = web_sys::window().and_then(|w| w.document()) else {
+            return;
+        };
+        if let Ok(Some(input)) = document.query_selector("body > textarea") {
+            let _ = input.set_attribute("aria-label", "Workbench text input");
+        }
+    }
+
     pub(super) fn run_lab_impl() {
         console_error_panic_hook::set_once();
         gpui_kit::platform::web_init();
@@ -60,6 +70,7 @@ mod wasm_entry {
             Theme::change(ThemeMode::Dark, None, cx);
 
             gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                label_text_input();
                 let host = Arc::new(WebHost);
                 let entity = cx.new(|cx| WorkbenchView::new(host, window, cx));
                 LIVE.with(|live| live.borrow_mut().view = Some(entity.downgrade()));
