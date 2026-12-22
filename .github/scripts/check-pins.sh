@@ -30,7 +30,7 @@ same "the Rust toolchain (rust-toolchain.toml, the workflows, the Dockerfile)" "
 check "Rust" "rust-toolchain.toml, workflows, Dockerfile" "$rust" "$(rust_latest)"
 
 bindgen=$(sed -n 's/^wasm-bindgen = "=\(.*\)"/\1/p' Cargo.toml)
-bindgen_cli=$(grep -hEo 'wasm-bindgen(@|-cli --version )[0-9.]+' .github/workflows/*.yml Dockerfile | grep -Eo '[0-9.]+$' | sort -u)
+bindgen_cli=$(grep -hEo '(wasm-bindgen@|WASM_BINDGEN_VERSION=)[0-9.]+' .github/workflows/*.yml Dockerfile | grep -Eo '[0-9.]+$' | sort -u)
 same "wasm-bindgen (the crate and the CLI)" "$(printf '%s\n%s\n' "$bindgen" "$bindgen_cli" | sort -u)"
 check "wasm-bindgen" "Cargo.toml, workflows, Dockerfile" "$bindgen" "$(crate_latest wasm-bindgen)"
 
@@ -39,7 +39,7 @@ topcoat_cli=$(grep -hEo 'topcoat-cli --version [0-9.]+' .github/workflows/*.yml 
 same "topcoat (the crate and the CLI)" "$(printf '%s\n%s\n' "$topcoat" "$topcoat_cli" | sort -u)"
 check "topcoat" "apps/site, workflows, Dockerfile" "$topcoat" "$(crate_latest topcoat)"
 
-chef=$(grep -hEo 'cargo-chef --version [0-9.]+' Dockerfile | awk '{print $3}' | sort -u)
+chef=$(sed -n 's/^ARG CARGO_CHEF_VERSION=//p' Dockerfile)
 check "cargo-chef" "Dockerfile" "$chef" "$(crate_latest cargo-chef)"
 
 deb=$(grep -hEo 'cargo-deb@[0-9.]+' .github/workflows/*.yml | cut -d@ -f2 | sort -u)
